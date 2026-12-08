@@ -1,9 +1,7 @@
 "use client";
-// Inline card for a `data-job-handle` part. Live progress (draft thumbnails, rubric scores,
-// Stop/Steer) attaches here once trigger/streams.ts defines wrapperProgressStream and
-// wrapperControlInput; until then the card shows the job and its credit hold.
-import { Clapperboard, GalleryHorizontal, Image as ImageIcon, CalendarRange, LoaderCircle } from "lucide-react";
-import type { JockaiDataParts } from "@/types/chat";
+// Inline cards for job handles, generated assets, and schedule drafts.
+import { Clapperboard, Download, GalleryHorizontal, Image as ImageIcon, CalendarRange, LoaderCircle, Sparkles } from "lucide-react";
+import type { GeneratedAsset, JockaiDataParts } from "@/types/chat";
 
 const ICONS = { image: ImageIcon, carousel: GalleryHorizontal, video: Clapperboard, campaign: CalendarRange } as const;
 
@@ -29,6 +27,68 @@ export function JobCard({ data, onOpen }: { data: JockaiDataParts["job-handle"];
       </span>
       <span className="text-xs text-accent">Open in Studio</span>
     </button>
+  );
+}
+
+export function GeneratedAssetCard({ asset, onSelect }: { asset: GeneratedAsset; onSelect: (asset: GeneratedAsset) => void }) {
+  const first = asset.slides[0];
+  const ext = first?.mimeType?.includes("jpeg") ? "jpg" : "png";
+  const safeName = asset.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || asset.assetId;
+
+  return (
+    <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-border bg-surface">
+      {first && (
+        <button
+          type="button"
+          onClick={() => onSelect(asset)}
+          className="group relative block w-full overflow-hidden bg-background text-left"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element -- generated data URLs and CDN previews */}
+          <img
+            src={first.imageUrl}
+            alt={asset.title}
+            className="max-h-[420px] w-full object-contain transition-transform duration-200 group-hover:scale-[1.01]"
+          />
+          {asset.slides.length > 1 && (
+            <span className="absolute right-3 bottom-3 rounded-full bg-black/75 px-2.5 py-1 text-xs font-medium text-white backdrop-blur-sm">
+              1 / {asset.slides.length} slides
+            </span>
+          )}
+        </button>
+      )}
+      <div className="flex items-center justify-between gap-3 border-t border-border px-3.5 py-2.5">
+        <div className="min-w-0">
+          <p className="flex items-center gap-1.5 truncate text-sm font-medium">
+            <Sparkles className="size-3.5 shrink-0 text-accent" aria-hidden />
+            <span className="truncate">{asset.title}</span>
+          </p>
+          <p className="truncate text-xs text-subtle">
+            {asset.platform} · {asset.aspectRatio}
+            {asset.slides.length > 1 ? ` · ${asset.slides.length} slides` : ""} · {asset.modelUsed}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {first && (
+            <a
+              href={first.imageUrl}
+              download={`${safeName}.${ext}`}
+              className="grid size-8 place-items-center rounded-lg border border-border text-muted hover:bg-surface-2 hover:text-foreground"
+              aria-label="Download image"
+              title="Download"
+            >
+              <Download className="size-3.5" />
+            </a>
+          )}
+          <button
+            type="button"
+            onClick={() => onSelect(asset)}
+            className="h-8 rounded-lg bg-accent px-3 text-xs font-medium text-accent-foreground hover:opacity-90"
+          >
+            Open in Studio
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

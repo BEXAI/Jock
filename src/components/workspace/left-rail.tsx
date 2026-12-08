@@ -1,6 +1,6 @@
 "use client";
 // Collapsible left rail: 260 px expanded / 64 px collapsed (spec §4).
-import { CalendarDays, Coins, Images, Link2, MessageSquarePlus, Palette, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { CalendarDays, Coins, Images, KeyRound, Link2, MessageSquare, MessageSquarePlus, Palette, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import type { ReactNode } from "react";
 import { meterLevel } from "@/lib/composer/meter";
 import { cn } from "@/lib/utils";
@@ -8,6 +8,11 @@ import { cn } from "@/lib/utils";
 export interface CreditBalance {
   availableCredits: number;
   allowanceCredits: number;
+}
+
+export interface ThreadSummary {
+  id: string;
+  title: string;
 }
 
 const NAV: { label: string; icon: ReactNode }[] = [
@@ -22,13 +27,21 @@ export function LeftRail({
   onToggle,
   onNewChat,
   signedIn,
+  directApiMode,
   balance,
+  threads,
+  activeThreadId,
+  onSelectThread,
 }: {
   collapsed: boolean;
   onToggle: () => void;
   onNewChat: () => void;
   signedIn: boolean;
+  directApiMode: boolean;
   balance: CreditBalance | null;
+  threads: ThreadSummary[];
+  activeThreadId: string | null;
+  onSelectThread: (id: string) => void;
 }) {
   return (
     <nav
@@ -58,7 +71,29 @@ export function LeftRail({
       {!collapsed && (
         <div className="mt-5 min-h-0 flex-1 overflow-y-auto px-3">
           <p className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-subtle uppercase">Recent</p>
-          <p className="px-2.5 text-xs text-subtle">{signedIn ? "No saved threads yet." : "Sign in to keep your threads."}</p>
+          {threads.length > 0 ? (
+            <ul className="space-y-0.5">
+              {threads.map((t) => (
+                <li key={t.id}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectThread(t.id)}
+                    className={cn(
+                      "flex h-9 w-full items-center gap-2 rounded-xl px-2.5 text-left text-sm hover:bg-surface-2",
+                      t.id === activeThreadId ? "bg-surface-2 text-foreground" : "text-muted",
+                    )}
+                  >
+                    <MessageSquare className="size-3.5 shrink-0 text-subtle" aria-hidden />
+                    <span className="truncate">{t.title}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="px-2.5 text-xs text-subtle">
+              {directApiMode || signedIn ? "No saved threads yet." : "Sign in to keep your threads."}
+            </p>
+          )}
         </div>
       )}
       {collapsed && <div className="flex-1" />}
@@ -69,7 +104,7 @@ export function LeftRail({
         ))}
       </div>
 
-      <CreditMeter collapsed={collapsed} signedIn={signedIn} balance={balance} />
+      <CreditMeter collapsed={collapsed} signedIn={signedIn} directApiMode={directApiMode} balance={balance} />
     </nav>
   );
 }
@@ -107,7 +142,37 @@ function RailButton({
   );
 }
 
-function CreditMeter({ collapsed, signedIn, balance }: { collapsed: boolean; signedIn: boolean; balance: CreditBalance | null }) {
+function CreditMeter({
+  collapsed,
+  signedIn,
+  directApiMode,
+  balance,
+}: {
+  collapsed: boolean;
+  signedIn: boolean;
+  directApiMode: boolean;
+  balance: CreditBalance | null;
+}) {
+  if (directApiMode && !signedIn) {
+    const label = "Direct API mode · Ready";
+    if (collapsed) {
+      return (
+        <div className="grid place-items-center border-t border-border py-3" title={label}>
+          <KeyRound className="size-4.5 text-success" aria-label={label} />
+        </div>
+      );
+    }
+    return (
+      <div className="border-t border-border p-4" aria-label="Workspace mode">
+        <div className="flex items-center gap-2 text-xs text-muted">
+          <span className="size-2 rounded-full bg-success" aria-hidden />
+          <span>Direct API mode</span>
+        </div>
+        <p className="mt-1 text-[11px] text-subtle">Using server API keys · No sign-in required</p>
+      </div>
+    );
+  }
+
   const level = balance ? meterLevel(balance.availableCredits, balance.allowanceCredits) : "ok";
   const pct = balance && balance.allowanceCredits > 0 ? Math.max(0, Math.min(1, balance.availableCredits / balance.allowanceCredits)) : 0;
   const bar = level === "empty" || level === "low" ? "bg-danger" : level === "half" ? "bg-warning" : "bg-accent";

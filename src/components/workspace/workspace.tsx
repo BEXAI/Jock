@@ -1,21 +1,30 @@
 "use client";
 // Three-pane chat workspace (spec §4): left rail · conversation + composer · Studio Canvas.
-// Signed-out visitors can type, use every pill and click starters; Send opens sign-in and
-// the draft survives (persisted store).
+// Works out of the box using server API keys with no sign-in required by default
+// (set NEXT_PUBLIC_REQUIRE_AUTH=true to re-enable the sign-in gate).
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 import { PanelRightOpen } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { authClient } from "@/lib/auth-client";
-import type { ChatRequestExtras } from "@/lib/composer/schema";
-import type { ComposerControlState } from "@/lib/composer/schema";
-import type { JockaiUIMessage } from "@/types/chat";
+import type { ChatRequestExtras, ComposerControlState } from "@/lib/composer/schema";
+import type { GeneratedAsset, JockaiUIMessage } from "@/types/chat";
 import { useComposerStore } from "@/stores/composer-store";
 import { Composer } from "@/components/chat/composer";
 import { Conversation } from "@/components/chat/conversation";
-import { LeftRail } from "./left-rail";
+import { LeftRail, type ThreadSummary } from "./left-rail";
 import { SignInDialog } from "./sign-in-dialog";
 import { StudioCanvas } from "./studio-canvas";
+
+const REQUIRE_AUTH = process.env.NEXT_PUBLIC_REQUIRE_AUTH === "true";
+const THREADS_KEY = "jockai-threads-v1";
+
+interface StoredThread {
+  id: string;
+  title: string;
+  updatedAt: number;
+  messages: JockaiUIMessage[];
+}
 
 export const STARTERS: { label: string; prompt: string; patch: Partial<ComposerControlState> }[] = [
   {
@@ -40,6 +49,96 @@ export const STARTERS: { label: string; prompt: string; patch: Partial<ComposerC
   },
 ];
 
+const EMPTY_THREADS: StoredThread[] = [];
+const threadListeners = new Set<() => void>();
+let cachedRaw: string | null | undefined;
+let cachedThreads: StoredThread[] = EMPTY_THREADS;
+
+function subscribeThreads(listener: () => void) {
+  threadListeners.add(listener);
+  return () => {
+    threadListeners.delete(listener);
+  };
+}
+
+function getThreadsSnapshot(): StoredThread[] {
+  try {
+    const raw = localStorage.getItem(THREADS_KEY);
+    if (raw === cachedRaw) return cachedThreads;
+    cachedRaw = raw;
+    if (!raw) {
+      cachedThreads = EMPTY_THREADS;
+      return cachedThreads;
+    }
+    const parsed = JSON.parse(raw);
+    cachedThreads = Array.isArray(parsed) ? (parsed as StoredThread[]) : EMPTY_THREADS;
+    return cachedThreads;
+  } catch {
+    return EMPTY_THREADS;
+  }
+}
+
+function getServerThreadsSnapshot(): StoredThread[] {
+  return EMPTY_THREADS;
+}
+
+function saveStoredThreads(threads: StoredThread[]) {
+  const trimmed = threads.slice(0, 12);
+  try {
+    const serialized = JSON.stringify(trimmed);
+    localStorage.setItem(THREADS_KEY, serialized);
+    cachedRaw = serialized;
+    cachedThreads = trimmed;
+  } catch {
+    // If large base64 images exceed localStorage quota, store text-only history instead.
+    try {
+      const compact = trimmed.map((t) => ({
+        ...t,
+        messages: t.messages.map((m) => ({
+          ...m,
+          parts: m.parts.filter((p) => p.type !== "data-generated-asset"),
+        })),
+      }));
+      const serialized = JSON.stringify(compact);
+      localStorage.setItem(THREADS_KEY, serialized);
+      cachedRaw = serialized;
+      cachedThreads = compact;
+    } catch {
+      // ignore storage failure
+    }
+  }
+  for (const listener of threadListeners) listener();
+}
+
+function findLatestAsset(messages: JockaiUIMessage[]): GeneratedAsset | null {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const parts = messages[i].parts;
+    for (let j = parts.length - 1; j >= 0; j--) {
+      const part = parts[j];
+      if (part.type === "data-generated-asset") {
+        return part.data;
+      }
+    }
+  }
+  return null;
+}
+
+function threadTitleFromMessages(messages: JockaiUIMessage[]): string {
+  const firstUser = messages.find((m) => m.role === "user");
+  const textPart = firstUser?.parts.find((p) => p.type === "text");
+  const text = textPart && textPart.type === "text" ? textPart.text.trim() : "New chat";
+  return text.length > 48 ? `${text.slice(0, 48)}…` : text || "New chat";
+}
+
+function SessionObserver({ onSignedIn }: { onSignedIn: (signedIn: boolean, pending: boolean) => void }) {
+  const session = authClient.useSession();
+  const signedIn = Boolean(session.data?.user);
+  useEffect(() => {
+    onSignedIn(signedIn, session.isPending);
+  }, [signedIn, session.isPending, onSignedIn]);
+  return null;
+}
+
 export function Workspace() {
   const railCollapsed = useComposerStore((s) => s.railCollapsed);
   const toggleRail = useComposerStore((s) => s.toggleRail);
@@ -48,23 +147,52 @@ export function Workspace() {
   const setDraft = useComposerStore((s) => s.setDraft);
   const patchComposer = useComposerStore((s) => s.patchComposer);
   const [signInOpen, setSignInOpen] = useState(false);
-  const session = authClient.useSession();
-  const signedIn = Boolean(session.data?.user);
+  const [signedIn, setSignedIn] = useState(false);
+  const [authPending, setAuthPending] = useState(REQUIRE_AUTH);
+  const [selectedAsset, setSelectedAsset] = useState<GeneratedAsset | null>(null);
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
+  const threads = useSyncExternalStore(subscribeThreads, getThreadsSnapshot, getServerThreadsSnapshot);
 
-  // The store skips hydration on the server; load the saved draft/settings once mounted.
+  const transport = useMemo(() => new DefaultChatTransport<JockaiUIMessage>({ api: "/api/chat" }), []);
+  const { messages, sendMessage, status, stop, error, regenerate, setMessages, clearError } = useChat<JockaiUIMessage>({
+    transport,
+    throttle: 50,
+    onData: (part) => {
+      if (part.type === "data-generated-asset") {
+        setSelectedAsset(part.data);
+        setCanvasOpen(true);
+      }
+    },
+    onFinish: ({ messages: finalMessages }) => {
+      if (finalMessages.length === 0) return;
+      const id = activeThreadIdRef.current ?? `thr_${Date.now().toString(36)}`;
+      activeThreadIdRef.current = id;
+      setActiveThreadId(id);
+      const prev = getThreadsSnapshot();
+      saveStoredThreads([
+        { id, title: threadTitleFromMessages(finalMessages), updatedAt: Date.now(), messages: finalMessages },
+        ...prev.filter((t) => t.id !== id),
+      ]);
+    },
+  });
+  const busy = status === "submitted" || status === "streaming";
+  const hasConversation = messages.length > 0;
+
+  // Hydrate persisted draft/settings once mounted.
   useEffect(() => {
     void useComposerStore.persist.rehydrate();
   }, []);
 
-  const transport = useMemo(() => new DefaultChatTransport<JockaiUIMessage>({ api: "/api/chat" }), []);
-  const { messages, sendMessage, status, stop, error, regenerate, setMessages, clearError } = useChat<JockaiUIMessage>({ transport, throttle: 50 });
-  const busy = status === "submitted" || status === "streaming";
-  const hasConversation = messages.length > 0;
-
   const submit = (text: string) => {
-    if (!signedIn) {
+    if (REQUIRE_AUTH && !signedIn) {
       setSignInOpen(true);
       return;
+    }
+    if (!activeThreadIdRef.current) {
+      const id = `thr_${Date.now().toString(36)}`;
+      activeThreadIdRef.current = id;
+      setActiveThreadId(id);
     }
     const body: ChatRequestExtras = { composer: useComposerStore.getState().composer };
     setDraft("");
@@ -74,16 +202,55 @@ export function Workspace() {
   const newChat = () => {
     void stop();
     setMessages([]);
+    activeThreadIdRef.current = null;
+    setActiveThreadId(null);
+    setSelectedAsset(null);
     clearError();
   };
 
+  const selectThread = (id: string) => {
+    const found = threads.find((t) => t.id === id);
+    if (!found) return;
+    void stop();
+    clearError();
+    activeThreadIdRef.current = found.id;
+    setActiveThreadId(found.id);
+    setMessages(found.messages);
+    setSelectedAsset(findLatestAsset(found.messages));
+  };
+
+  const handleSelectAsset = (asset: GeneratedAsset) => {
+    setSelectedAsset(asset);
+    setCanvasOpen(true);
+  };
+
+  const threadSummaries: ThreadSummary[] = threads.map((t) => ({ id: t.id, title: t.title }));
+
   return (
     <div className="flex h-dvh w-full">
-      <LeftRail collapsed={railCollapsed} onToggle={toggleRail} onNewChat={newChat} signedIn={signedIn} balance={null} />
+      {REQUIRE_AUTH && (
+        <SessionObserver
+          onSignedIn={(s, pending) => {
+            setSignedIn(s);
+            setAuthPending(pending);
+          }}
+        />
+      )}
+      <LeftRail
+        collapsed={railCollapsed}
+        onToggle={toggleRail}
+        onNewChat={newChat}
+        signedIn={signedIn}
+        directApiMode={!REQUIRE_AUTH}
+        balance={null}
+        threads={threadSummaries}
+        activeThreadId={activeThreadId}
+        onSelectThread={selectThread}
+      />
 
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-14 shrink-0 items-center justify-end gap-2 px-4">
-          {!signedIn && !session.isPending && (
+          {REQUIRE_AUTH && !signedIn && !authPending && (
             <button type="button" onClick={() => setSignInOpen(true)} className="h-8 rounded-full border border-border px-3.5 text-sm hover:bg-surface-2">
               Sign in
             </button>
@@ -108,6 +275,7 @@ export function Workspace() {
               error={error}
               onRetry={() => void regenerate({ body: { composer: useComposerStore.getState().composer } satisfies ChatRequestExtras })}
               onOpenCanvas={() => setCanvasOpen(true)}
+              onSelectAsset={handleSelectAsset}
             />
             <div className="mx-auto w-full max-w-3xl px-4 pb-5">
               <Composer busy={busy} onSubmit={submit} onStop={() => void stop()} placement="top" />
@@ -126,8 +294,8 @@ export function Workspace() {
         )}
       </main>
 
-      {canvasOpen && <StudioCanvas onClose={() => setCanvasOpen(false)} />}
-      <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} />
+      {canvasOpen && <StudioCanvas asset={selectedAsset} onClose={() => setCanvasOpen(false)} />}
+      {REQUIRE_AUTH && <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} />}
     </div>
   );
 }

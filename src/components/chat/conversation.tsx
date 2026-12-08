@@ -1,12 +1,12 @@
 "use client";
 // Message list. Follows new output only while the reader is pinned to the bottom, so
 // scrolling up to read never gets yanked back down mid-stream.
-import { ArrowDown } from "lucide-react";
+import { ArrowDown, LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatStatus } from "ai";
-import type { JockaiUIMessage } from "@/types/chat";
+import type { GeneratedAsset, JockaiUIMessage } from "@/types/chat";
 import { cn } from "@/lib/utils";
-import { JobCard, ScheduleDraftCard } from "./job-card";
+import { GeneratedAssetCard, JobCard, ScheduleDraftCard } from "./job-card";
 
 const PIN_THRESHOLD_PX = 80;
 
@@ -16,12 +16,14 @@ export function Conversation({
   error,
   onRetry,
   onOpenCanvas,
+  onSelectAsset,
 }: {
   messages: JockaiUIMessage[];
   status: ChatStatus;
   error: Error | undefined;
   onRetry: () => void;
   onOpenCanvas: () => void;
+  onSelectAsset: (asset: GeneratedAsset) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
@@ -60,7 +62,7 @@ export function Conversation({
       <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto [overflow-anchor:none]">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-8 pb-6" role="log" aria-live="polite" aria-busy={status === "streaming" || waiting}>
           {messages.map((m) => (
-            <Message key={m.id} message={m} onOpenCanvas={onOpenCanvas} />
+            <Message key={m.id} message={m} onOpenCanvas={onOpenCanvas} onSelectAsset={onSelectAsset} />
           ))}
           {waiting && <p className="shimmer text-sm">Thinking…</p>}
           {error && (
@@ -89,13 +91,30 @@ export function Conversation({
 
 function describeError(error: Error): string {
   const msg = error.message || "";
+  try {
+    const parsed = JSON.parse(msg) as { error?: string };
+    if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error;
+  } catch {
+    // not JSON
+  }
   if (/\b(404|405)\b|not found/i.test(msg)) return "The chat backend isn't connected yet (/api/chat is not available).";
   if (/\b401\b|unauthori[sz]ed/i.test(msg)) return "Your session has expired. Sign in again to continue.";
   if (/\b402\b|insufficient/i.test(msg)) return "Not enough credits for this request. Top up or pick a cheaper setting.";
-  return "Something went wrong while generating a reply.";
+  if (/GEMINI_API_KEY|GOOGLE_GENERATIVE_AI_API_KEY|API key/i.test(msg)) {
+    return "Server API key missing or invalid. Add GEMINI_API_KEY in your environment variables.";
+  }
+  return msg.length > 0 && msg.length < 220 ? msg : "Something went wrong while generating a reply.";
 }
 
-function Message({ message, onOpenCanvas }: { message: JockaiUIMessage; onOpenCanvas: () => void }) {
+function Message({
+  message,
+  onOpenCanvas,
+  onSelectAsset,
+}: {
+  message: JockaiUIMessage;
+  onOpenCanvas: () => void;
+  onSelectAsset: (asset: GeneratedAsset) => void;
+}) {
   const isUser = message.role === "user";
   return (
     <div className={cn("flex flex-col gap-2", isUser ? "items-end" : "items-start")}>
@@ -130,10 +149,30 @@ function Message({ message, onOpenCanvas }: { message: JockaiUIMessage; onOpenCa
             );
           case "data-job-handle":
             return <JobCard key={key} data={part.data} onOpen={onOpenCanvas} />;
+          case "data-generated-asset":
+            return <GeneratedAssetCard key={key} asset={part.data} onSelect={onSelectAsset} />;
           case "data-schedule-draft":
             return <ScheduleDraftCard key={key} data={part.data} />;
-          default:
+          default: {
+            if (typeof part.type === "string" && part.type.startsWith("tool-")) {
+              const state = "state" in part ? String(part.state) : "";
+              if (state === "input-streaming" || state === "input-available") {
+                const label =
+                  part.type === "tool-generate_carousel_slides"
+                    ? "Generating carousel slides…"
+                    : part.type === "tool-generate_social_image"
+                      ? "Generating visual asset…"
+                      : "Working…";
+                return (
+                  <div key={key} className="flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs text-muted">
+                    <LoaderCircle className="size-3.5 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+                    <span>{label}</span>
+                  </div>
+                );
+              }
+            }
             return null;
+          }
         }
       })}
     </div>
