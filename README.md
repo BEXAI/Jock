@@ -177,8 +177,8 @@ The `REFUND` and `EXPIRE` entry types exist in the schema but have no functions 
 | Phase | Scope | Status |
 | --- | --- | --- |
 | 1. Foundation | Schema, Better Auth, DAL, `proxy.ts` CSP, token vault, R2 storage | Done: schema, migrations, auth config and `/api/auth` route, DB clients, DAL (`src/lib/dal`), `src/proxy.ts` nonce CSP + security headers, token vault, R2 module (`src/lib/storage/r2.ts`), tested in `tests/foundation.test.ts`. R2 and auth stay off until their env vars are set. |
-| 2. Chat workspace | Chat landing page, six composer dropdowns with a live credit estimate, `/api/chat` streaming, thread persistence | Not started |
-| 3. Media adapters | Image and video provider adapters with request validation, fal.ai webhook route | Webhook verifier written (untested). Adapters not started. |
+| 2. Chat workspace | Chat landing page, six composer dropdowns with a live credit estimate, `/api/chat` streaming, thread persistence | Landing page, composer, credit estimate and `/api/chat` streaming live. Thread persistence API done (`/api/threads`, `src/lib/dal/threads.ts`); browser sync pending. |
+| 3. Media adapters | Image and video provider adapters with request validation, fal.ai webhook route | Done: Nano Banana 3 (`src/lib/ai/providers/nano-banana-3.ts`, Google Interactions API + fal), HappyWan (`happywan.ts`, fal queue), shared fal queue client, `/api/webhooks/fal` (Ed25519-verified, completes Trigger.dev waitpoints). Image generation falls back from Google to fal. |
 | 4. Durable wrappers | Trigger.dev generate/critique/refine loops, realtime progress, FFmpeg/Sharp transcoding | Not started |
 | 5. Carousel factory | Programmatic (Satori + Sharp) and layered-SVG carousel tracks, Carousel Studio editor | Not started |
 | 6. Calendar and publishing | Calendar views, Postgres sweeper, token refresher, social publishers, Stripe, moderation, credit ledger | Ledger implemented and tested. Everything else not started. |

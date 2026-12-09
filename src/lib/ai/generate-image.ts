@@ -2,6 +2,7 @@ import "server-only";
 import { GoogleGenAI } from "@google/genai";
 import { extractGeminiError, recordModelFailure, recordModelSuccess, selectImageModels } from "./gemini-router";
 import { getServerApiKeys } from "./server-keys";
+import { invokeNanoBanana3Fal } from "./providers/nano-banana-3";
 
 export interface GenerateImageOptions {
   prompt: string;
@@ -17,15 +18,55 @@ export interface GenerateImageResult {
   modelUsed: string;
 }
 
+/** Shown to users when every image route fails; provider details go to the server log only. */
+export const IMAGE_UNAVAILABLE_MESSAGE =
+  "Image generation is unavailable right now (the image provider refused the request). Try again later.";
+
+const FAL_ASPECTS = new Set(["1:1", "4:5", "3:4", "9:16", "16:9", "2:3", "3:2", "4:3", "5:4", "21:9", "auto"]);
+
 /**
- * Generates an image via Google GenAI using the server's GEMINI_API_KEY, routing across
- * healthy Gemini image models with automatic circuit-breaker failover.
+ * Generates an image with Nano Banana 3: Google's official API first (GEMINI_API_KEY), then
+ * fal.ai's hosted Nano Banana 3 (FAL_KEY) if Google fails or isn't configured.
+ * Throws IMAGE_UNAVAILABLE_MESSAGE (never raw provider JSON) when every route fails.
  */
 export async function generateImageWithGemini(opts: GenerateImageOptions): Promise<GenerateImageResult> {
-  const apiKey = opts.apiKey ?? getServerApiKeys().geminiApiKey;
-  if (!apiKey) {
-    throw new Error("Missing GEMINI_API_KEY (or GOOGLE_GENERATIVE_AI_API_KEY) on the server.");
+  const keys = getServerApiKeys();
+  const googleKey = opts.apiKey ?? keys.geminiApiKey;
+  const failures: string[] = [];
+
+  if (googleKey) {
+    try {
+      return await generateWithGoogle(opts, googleKey);
+    } catch (err) {
+      failures.push(`google: ${(err as Error).message}`);
+    }
   }
+
+  if (keys.falKey && !opts.apiKey) {
+    try {
+      const aspect = opts.aspectRatio && FAL_ASPECTS.has(opts.aspectRatio) ? opts.aspectRatio : "auto";
+      const res = await invokeNanoBanana3Fal({
+        prompt: opts.prompt,
+        aspectRatio: aspect as "auto",
+        imageSize: opts.imageSize ?? "2K",
+        mode: opts.transparent ? "transparent" : "standard",
+      });
+      const out = res.outputs[0];
+      if (out?.url) return { dataUrl: out.url, mimeType: out.mimeType, modelUsed: "fal:google/nano-banana-3" };
+      failures.push("fal: no image returned");
+    } catch (err) {
+      failures.push(`fal: ${(err as Error).message}`);
+    }
+  }
+
+  if (!googleKey && !keys.falKey) {
+    throw new Error("Image generation is not configured on this server (no GEMINI_API_KEY or FAL_KEY).");
+  }
+  console.error("[generate-image] all image routes failed:", failures.join(" | "));
+  throw new Error(IMAGE_UNAVAILABLE_MESSAGE);
+}
+
+async function generateWithGoogle(opts: GenerateImageOptions, apiKey: string): Promise<GenerateImageResult> {
 
   const ai = new GoogleGenAI({ apiKey });
   const sanitizedPrompt = opts.transparent
