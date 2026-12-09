@@ -10,6 +10,7 @@ import {
   recordModelFailure,
   resetGeminiRouterCircuits,
   selectChatModels,
+  selectImageModels,
 } from "@/lib/ai/gemini-router";
 import { DEFAULT_COMPOSER_STATE } from "@/lib/composer/schema";
 
@@ -32,13 +33,17 @@ afterEach(() => {
 });
 
 describe("Gemini fast inference router", () => {
-  it("routes fast chat to gemini-2.5-flash first and demotes circuit-broken models", () => {
-    expect(selectChatModels("fast")[0]).toBe("gemini-2.5-flash");
-    expect(selectChatModels("studio")[0]).toBe("gemini-2.5-pro");
+  it("routes only to spec-pinned Gemini 4 chat models and demotes circuit-broken ones", () => {
+    expect(selectChatModels("fast")).toEqual(["gemini-4-hydrogen", "gemini-4-neon"]);
+    expect(selectChatModels("studio")).toEqual(["gemini-4-neon", "gemini-4-hydrogen"]);
 
-    recordModelFailure("gemini-2.5-flash", new Error("503 Service Unavailable: high demand"));
-    expect(selectChatModels("fast")[0]).toBe("gemini-3-flash-preview");
-    expect(getCircuitSnapshot()["gemini-2.5-flash"]).toBeDefined();
+    recordModelFailure("gemini-4-hydrogen", new Error("503 Service Unavailable: high demand"));
+    expect(selectChatModels("fast")[0]).toBe("gemini-4-neon");
+    expect(getCircuitSnapshot()["gemini-4-hydrogen"]).toBeDefined();
+  });
+
+  it("uses Nano Banana 3 as the only image model", () => {
+    expect(selectImageModels()).toEqual(["gemini-nano-banana-3"]);
   });
 
   it("redacts API keys and avoids failing over on invalid API key errors", () => {
@@ -73,7 +78,7 @@ describe("/api/chat (direct server-key mode & live failover)", () => {
     globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       calledUrls.push(url);
-      if (url.includes("gemini-2.5-flash:")) {
+      if (url.includes("gemini-4-hydrogen:")) {
         return new Response(
           JSON.stringify({ error: { code: 503, message: "The model is overloaded. Please try again later.", status: "UNAVAILABLE" } }),
           { status: 503, headers: { "content-type": "application/json" } },
@@ -99,8 +104,8 @@ describe("/api/chat (direct server-key mode & live failover)", () => {
     const bodyText = await res.text();
     expect(bodyText).toContain("Hey! What are we creating today?");
     expect(bodyText).not.toContain("An error occurred.");
-    expect(calledUrls.some((u) => u.includes("gemini-2.5-flash:"))).toBe(true);
-    expect(calledUrls.some((u) => u.includes("gemini-3-flash-preview:"))).toBe(true);
+    expect(calledUrls.some((u) => u.includes("gemini-4-hydrogen:"))).toBe(true);
+    expect(calledUrls.some((u) => u.includes("gemini-4-neon:"))).toBe(true);
   });
 
   it("rejects blocking composer constraints (Meta Error 36003) with 422", async () => {
@@ -146,6 +151,6 @@ describe("/api/health", () => {
     expect(body.ok).toBe(true);
     expect(body.authRequired).toBe(false);
     expect(body.providers.gemini).toBe(true);
-    expect(body.routing.chatModels[0]).toBe("gemini-2.5-flash");
+    expect(body.routing.chatModels[0]).toBe("gemini-4-hydrogen");
   });
 });

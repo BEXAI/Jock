@@ -13,7 +13,10 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
   useEffect(() => {
     const d = ref.current;
     if (!d) return;
-    if (open && !d.open) d.showModal();
+    if (open && !d.open) {
+      setError(null); // a failure from an earlier attempt shouldn't greet the next one
+      d.showModal();
+    }
     if (!open && d.open) d.close();
   }, [open]);
 

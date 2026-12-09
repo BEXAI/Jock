@@ -11,28 +11,14 @@ interface CircuitEntry {
 
 const circuits = new Map<string, CircuitEntry>();
 
-const FAST_CHAT_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-3-flash-preview",
-  "gemini-2.5-flash-lite",
-  "gemini-2.0-flash",
-  "gemini-4-hydrogen",
-] as const;
+// Spec-pinned frontier models only (spec §1, §4): Gemini 4 for chat, Nano Banana 3 for images.
+// No legacy fallbacks: older IDs were 404ing or "no longer available to new users" (2026-12-08),
+// and silently answering with a weaker model hides outages. Neon needs a paid-tier key.
+const FAST_CHAT_MODELS = ["gemini-4-hydrogen", "gemini-4-neon"] as const;
 
-const STUDIO_CHAT_MODELS = [
-  "gemini-2.5-pro",
-  "gemini-2.5-flash",
-  "gemini-3-flash-preview",
-  "gemini-4-hydrogen",
-  "gemini-2.5-flash-lite",
-] as const;
+const STUDIO_CHAT_MODELS = ["gemini-4-neon", "gemini-4-hydrogen"] as const;
 
-const IMAGE_MODELS = [
-  "gemini-2.5-flash-image",
-  "gemini-3.1-flash-image-preview",
-  "gemini-nano-banana-2.1",
-  "gemini-nano-banana-3",
-] as const;
+const IMAGE_MODELS = ["gemini-nano-banana-3"] as const;
 
 export function resetGeminiRouterCircuits() {
   circuits.clear();
