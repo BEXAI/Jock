@@ -10,8 +10,18 @@ import * as schema from "./db/schema";
 
 const googleConfigured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
 
+// The app's public URL: OAuth redirect URIs and the error page are built from it, and its origin is
+// trusted. Set BETTER_AUTH_URL when a custom domain serves the app (https://jockai.ai); otherwise use
+// Render's RENDER_EXTERNAL_URL (https://<name>.onrender.com, set at build and run time).
+const baseURL = process.env.BETTER_AUTH_URL || process.env.RENDER_EXTERNAL_URL || undefined;
+
+// Render keeps serving the onrender.com URL after a custom domain is added, so trust it as well:
+// otherwise sign-in and sign-out POSTs from it fail Better Auth's origin check (403).
+const trustedOrigins = [process.env.RENDER_EXTERNAL_URL].filter((url): url is string => Boolean(url));
+
 export const auth = betterAuth({
-  baseURL: process.env.BETTER_AUTH_URL,
+  baseURL,
+  trustedOrigins,
   secret: process.env.BETTER_AUTH_SECRET,
   database: drizzleAdapter(getDb(), { provider: "pg", schema }),
   emailAndPassword: { enabled: true },

@@ -1,6 +1,7 @@
 # Render Blueprint for Jockai (Next.js 16 on Node 24)
-# Put this file in the root of the BEXAI/Jock repo, push it,
-# then in Render choose New > Blueprint and pick the repo.
+# Render applies this file only to services created from it (New > Blueprint). A service
+# created by hand in the dashboard ignores it: copy any change here into that service's
+# Settings and Environment pages.
 
 services:
   - type: web
@@ -9,27 +10,46 @@ services:
     plan: free
     branch: main
     autoDeploy: true
-    buildCommand: npm ci && npm run build
+    # The repo root is the Next.js app (package.json + package-lock.json at the root).
+    # --include=dev: the build needs devDependencies (TypeScript, the Tailwind Turbopack
+    #   loader in next.config.ts, drizzle-kit) even if NODE_ENV=production is ever set.
+    # db:migrate applies drizzle/ migrations to DIRECT_URL (falls back to DATABASE_URL),
+    #   so a fresh Neon database gets its tables before the app starts.
+    buildCommand: npm ci --include=dev && npm run db:migrate && npm run build
+    # next start listens on $PORT (Render sets it) and binds 0.0.0.0 by default.
     startCommand: npm start
-    healthCheckPath: /
+    # Dedicated, dependency-free health route (src/app/api/health/route.ts).
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
         value: 24.13.0
       # Neon pooled URL (keep the database on Neon; Render's free Postgres is deleted after 30 days)
       - key: DATABASE_URL
         sync: false
-      # Neon unpooled URL, used by drizzle-kit migrations
+      # Neon unpooled URL, used by drizzle-kit migrations during the build
       - key: DIRECT_URL
         sync: false
       - key: BETTER_AUTH_SECRET
         generateValue: true
-      # Set to the Render URL once it exists, for example https://jockai.onrender.com
+      # Public URL for auth: OAuth redirect URIs are built from it and its origin is trusted.
+      # Required while a custom domain serves the app. Without it, auth falls back to Render's
+      # RENDER_EXTERNAL_URL (https://<name>.onrender.com), which stays trusted either way.
       - key: BETTER_AUTH_URL
-        sync: false
+        value: https://jockai.ai
       # 64 hex characters: run  openssl rand -hex 32  and paste the result
       - key: OAUTH_TOKEN_ENC_KEY
         sync: false
+      # Google sign-in. Authorized redirect URI in Google Cloud:
+      #   https://jockai.ai/api/auth/callback/google  (BETTER_AUTH_URL + /api/auth/callback/google)
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
+      # Server-side Gemini key used by /api/chat (also accepts GOOGLE_GENERATIVE_AI_API_KEY)
+      - key: GEMINI_API_KEY
+        sync: false
+      # Public URL: refuse anonymous chat, which would spend the server's Gemini key.
+      # Next.js bakes NEXT_PUBLIC_ values into both the browser and the server code at build
+      # time, so after changing it, rebuild (Render: "Save, rebuild, and deploy").
+      - key: NEXT_PUBLIC_REQUIRE_AUTH
+        value: "true"
