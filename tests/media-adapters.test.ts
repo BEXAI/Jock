@@ -153,7 +153,8 @@ describe("image generation routing (Google -> fal)", () => {
       return json({ images: [{ url: "https://v3.fal.media/files/b.jpg", content_type: "image/jpeg" }], description: "" });
     }) as typeof fetch;
 
-    const img = await generateImageWithGemini({ prompt: "coffee flat-lay", aspectRatio: "4:5", imageSize: "1K" });
+    // /api/chat passes the server's own key: the fal fallback must still run.
+    const img = await generateImageWithGemini({ prompt: "coffee flat-lay", aspectRatio: "4:5", imageSize: "1K", apiKey: "g-key" });
     expect(img).toEqual({ dataUrl: "https://v3.fal.media/files/b.jpg", mimeType: "image/jpeg", modelUsed: "fal:google/nano-banana-3" });
     expect(seen.some((u) => u.includes("generativelanguage"))).toBe(true);
 
@@ -163,6 +164,21 @@ describe("image generation routing (Google -> fal)", () => {
     const err = (await generateImageWithGemini({ prompt: "x" }).catch((e: unknown) => e)) as Error;
     expect(err.message).toBe(IMAGE_UNAVAILABLE_MESSAGE);
     expect(err.message).not.toContain("secret-detail");
+    spy.mockRestore();
+  });
+
+  it("never bills fal for a caller's own (BYO) Gemini key", async () => {
+    process.env.GEMINI_API_KEY = "server-key";
+    process.env.FAL_KEY = "f-key";
+    const seen: string[] = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input instanceof Request ? input.url : input);
+      seen.push(url);
+      return json({ error: { code: 429, message: "quota", status: "RESOURCE_EXHAUSTED" } }, 429);
+    }) as typeof fetch;
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await expect(generateImageWithGemini({ prompt: "x", apiKey: "users-own-key" })).rejects.toThrow(IMAGE_UNAVAILABLE_MESSAGE);
+    expect(seen.some((u) => u.includes("fal.run"))).toBe(false);
     spy.mockRestore();
   });
 

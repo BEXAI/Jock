@@ -42,7 +42,10 @@ export async function generateImageWithGemini(opts: GenerateImageOptions): Promi
     }
   }
 
-  if (keys.falKey && !opts.apiKey) {
+  // fal bills the server's account, so skip it only for a caller's own (BYO) Gemini key.
+  // /api/chat passes the server key itself, which must not disable the fallback.
+  const byoKey = Boolean(opts.apiKey && opts.apiKey !== keys.geminiApiKey);
+  if (keys.falKey && !byoKey) {
     try {
       const aspect = opts.aspectRatio && FAL_ASPECTS.has(opts.aspectRatio) ? opts.aspectRatio : "auto";
       const res = await invokeNanoBanana3Fal({

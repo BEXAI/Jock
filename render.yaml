@@ -48,8 +48,8 @@ services:
       # Server-side Gemini key used by /api/chat (also accepts GOOGLE_GENERATIVE_AI_API_KEY)
       - key: GEMINI_API_KEY
         sync: false
-      # Public URL: refuse anonymous chat, which would spend the server's Gemini key.
+      # Chat stays open to anonymous visitors (owner's decision, 2026-12-09): "false".
       # Next.js bakes NEXT_PUBLIC_ values into both the browser and the server code at build
       # time, so after changing it, rebuild (Render: "Save, rebuild, and deploy").
       - key: NEXT_PUBLIC_REQUIRE_AUTH
-        value: "true"
+        value: "false"
