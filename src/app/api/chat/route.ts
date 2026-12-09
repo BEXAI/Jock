@@ -172,8 +172,13 @@ async function readBodyCapped(req: Request, maxBytes: number): Promise<string | 
 export async function POST(req: Request) {
   let userId: string | null = null;
   if (isAuthRequired()) {
-    const { auth } = await import("@/lib/auth");
-    const session = await auth.api.getSession({ headers: req.headers });
+    let session: { user?: { id: string } } | null = null;
+    try {
+      const { auth } = await import("@/lib/auth");
+      session = await auth.api.getSession({ headers: req.headers });
+    } catch {
+      return Response.json({ error: "Sign-in is not configured on this server yet." }, { status: 503 });
+    }
     if (!session?.user) {
       return Response.json({ error: "Unauthorized. Sign in to generate." }, { status: 401 });
     }
@@ -591,7 +596,7 @@ export async function POST(req: Request) {
                   title: title.slice(0, 120),
                   prompt: prompt.slice(0, 2000),
                   platform: spec.label,
-                  aspectRatio: taskType === "edit" || taskType === "extend" ? safeAspect : safeAspect,
+                  aspectRatio: safeAspect,
                   resolution: falResolution,
                   durationSec: safeDuration,
                   tier,

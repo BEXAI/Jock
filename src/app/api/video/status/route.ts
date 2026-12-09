@@ -6,6 +6,10 @@ import {
   HappyWanError,
 } from "@/lib/ai/providers/happywan";
 import { isAuthRequired } from "@/lib/ai/server-keys";
+import { clientIp, createRateLimiter } from "@/lib/http/rate-limit";
+
+const MAX_BODY_BYTES = 16_384;
+const videoStatusRateLimiter = createRateLimiter({ limit: 60, windowMs: 60_000 });
 
 const HandleSchema = z.object({
   endpoint: z.string().min(1).max(200),
@@ -13,17 +17,40 @@ const HandleSchema = z.object({
 });
 
 export async function POST(req: Request) {
+  let userId: string | null = null;
   if (isAuthRequired()) {
-    const { auth } = await import("@/lib/auth");
-    const session = await auth.api.getSession({ headers: req.headers });
+    let session: { user?: { id: string } } | null = null;
+    try {
+      const { auth } = await import("@/lib/auth");
+      session = await auth.api.getSession({ headers: req.headers });
+    } catch {
+      return Response.json({ error: "Sign-in is not configured on this server yet." }, { status: 503 });
+    }
     if (!session?.user) {
       return Response.json({ error: "Unauthorized." }, { status: 401 });
     }
+    userId = session.user.id;
+  }
+
+  const limit = videoStatusRateLimiter.check(userId ? `user:${userId}` : `ip:${clientIp(req)}`);
+  if (!limit.ok) {
+    return Response.json(
+      { error: `Too many status checks. Try again in ${limit.retryAfterSec}s.` },
+      { status: 429, headers: { "retry-after": String(limit.retryAfterSec) } },
+    );
+  }
+
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
+    return Response.json({ error: "Request body too large." }, { status: 413 });
   }
 
   let body: unknown;
   try {
-    body = await req.json();
+    const raw = await req.text();
+    if (Buffer.byteLength(raw) > MAX_BODY_BYTES) {
+      return Response.json({ error: "Request body too large." }, { status: 413 });
+    }
+    body = JSON.parse(raw);
   } catch {
     return Response.json({ error: "Invalid JSON body." }, { status: 400 });
   }

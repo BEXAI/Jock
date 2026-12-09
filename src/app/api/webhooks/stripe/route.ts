@@ -6,8 +6,11 @@ export async function POST(req: Request) {
   if (!stripeConfigured() || !process.env.DATABASE_URL) {
     return Response.json({ error: "Billing is not configured." }, { status: 503 });
   }
+  if (Number(req.headers.get("content-length") ?? 0) > 1_000_000) {
+    return Response.json({ error: "Too large." }, { status: 413 });
+  }
   const raw = await req.text();
-  if (raw.length > 1_000_000) return Response.json({ error: "Too large." }, { status: 413 });
+  if (Buffer.byteLength(raw) > 1_000_000) return Response.json({ error: "Too large." }, { status: 413 });
   if (!verifyStripeSignature(raw, req.headers.get("stripe-signature"), process.env.STRIPE_WEBHOOK_SECRET!)) {
     return Response.json({ error: "Invalid signature." }, { status: 400 });
   }

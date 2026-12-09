@@ -15,9 +15,15 @@ const googleConfigured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOO
 // Render's RENDER_EXTERNAL_URL (https://<name>.onrender.com, set at build and run time).
 const baseURL = process.env.BETTER_AUTH_URL || process.env.RENDER_EXTERNAL_URL || undefined;
 
-// Render keeps serving the onrender.com URL after a custom domain is added, so trust it as well:
-// otherwise sign-in and sign-out POSTs from it fail Better Auth's origin check (403).
-const trustedOrigins = [process.env.RENDER_EXTERNAL_URL].filter((url): url is string => Boolean(url));
+// Render keeps serving the onrender.com URL after a custom domain is added, so trust all
+// configured public origins (BETTER_AUTH_URL, NEXT_PUBLIC_APP_URL, RENDER_EXTERNAL_URL).
+const trustedOrigins = [
+  ...new Set(
+    [process.env.BETTER_AUTH_URL, process.env.NEXT_PUBLIC_APP_URL, process.env.RENDER_EXTERNAL_URL].filter(
+      (url): url is string => Boolean(url),
+    ),
+  ),
+];
 
 export const auth = betterAuth({
   baseURL,

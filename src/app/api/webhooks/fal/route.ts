@@ -7,6 +7,9 @@ import { verifyFalWebhook } from "@/lib/webhooks/verify-fal";
 const MAX_BODY_BYTES = 5_000_000;
 
 export async function POST(req: Request) {
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
+    return Response.json({ error: "Too large." }, { status: 413 });
+  }
   const raw = Buffer.from(await req.arrayBuffer());
   if (raw.byteLength > MAX_BODY_BYTES) return Response.json({ error: "Too large." }, { status: 413 });
 

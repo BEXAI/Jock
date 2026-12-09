@@ -1,6 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { z } from "zod";
+import { NotConfiguredError } from "@/lib/dal/errors";
 
 // Stripe Billing without the SDK (spec §8): webhook signature verification, plan -> credit
 // mapping, and Checkout Session creation over Stripe's form-encoded REST API.
@@ -89,7 +90,7 @@ export async function createCheckoutSession(
   const env = opts.env ?? process.env;
   const plan = PLANS[args.plan];
   const price = env[plan.priceEnv];
-  if (!env.STRIPE_SECRET_KEY || !price) throw new Error("Stripe is not configured for this plan.");
+  if (!env.STRIPE_SECRET_KEY || !price) throw new NotConfiguredError("Stripe is not configured for this plan.");
   const form = new URLSearchParams({
     mode: plan.mode,
     "line_items[0][price]": price,
