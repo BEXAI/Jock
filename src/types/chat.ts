@@ -12,7 +12,7 @@ export interface GeneratedSlide {
 
 export interface GeneratedAsset {
   assetId: string;
-  kind: "image" | "carousel" | "video_plan";
+  kind: "image" | "carousel" | "video" | "video_plan";
   title: string;
   platform: string;
   aspectRatio: string;
@@ -20,7 +20,26 @@ export interface GeneratedAsset {
   caption?: string;
   hashtags?: string[];
   slides: GeneratedSlide[];
+  videoUrl?: string;
+  durationSec?: number;
   createdAtIso: string;
+}
+
+export interface VideoJobData {
+  jobId: string;
+  endpoint: string;
+  requestId: string;
+  title: string;
+  prompt: string;
+  platform: string;
+  aspectRatio: string;
+  resolution: "480p" | "720p" | "1080p";
+  durationSec: number;
+  tier: "standard" | "prime";
+  estimatedSeconds: number;
+  startedAtIso: string;
+  caption?: string;
+  hashtags?: string[];
 }
 
 export type JockaiDataParts = {
@@ -39,6 +58,7 @@ export type JockaiDataParts = {
     timezone: string;
   };
   "generated-asset": GeneratedAsset;
+  "video-job": VideoJobData;
 };
 
 export type JockaiUIMessage = UIMessage<{ threadId: string; totalCreditsSettled?: number }, JockaiDataParts>;

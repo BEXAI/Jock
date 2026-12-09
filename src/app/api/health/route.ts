@@ -19,6 +19,7 @@ export async function GET(req?: Request) {
       routing: {
         chatModels: selectChatModels("fast"),
         imageModels: selectImageModels(),
+        videoModels: keys.falKey ? ["fal:alibaba/happy-wan/text-to-video", "fal:alibaba/happy-wan/prime/text-to-video"] : [],
         openCircuits: getCircuitSnapshot(),
       },
     },

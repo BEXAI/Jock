@@ -1,4 +1,5 @@
 import "server-only";
+import { requiresAuth } from "@/lib/auth-mode";
 
 export interface ServerApiKeys {
   geminiApiKey: string | null;
@@ -31,5 +32,5 @@ export function getServerApiKeys(): ServerApiKeys {
 }
 
 export function isAuthRequired(): boolean {
-  return process.env.NEXT_PUBLIC_REQUIRE_AUTH === "true";
+  return requiresAuth();
 }

@@ -8,15 +8,14 @@ import { drizzle as drizzleNeon } from "drizzle-orm/neon-http";
 import { neon } from "@neondatabase/serverless";
 import pg from "pg";
 import * as schema from "./schema";
+import { normalizePostgresUrl } from "./url";
 
 export type Db = NodePgDatabase<typeof schema>;
 
 const globalForDb = globalThis as unknown as { __jockaiPool?: pg.Pool };
 
 function databaseUrl(): string {
-  const url = process.env.DATABASE_URL;
-  if (!url) throw new Error("DATABASE_URL is not set");
-  return url;
+  return normalizePostgresUrl(process.env.DATABASE_URL, "DATABASE_URL");
 }
 
 export function getPool(): pg.Pool {

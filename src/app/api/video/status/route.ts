@@ -1,0 +1,70 @@
+import { z } from "zod";
+import {
+  assertHappyWanHandle,
+  getHappyWanResult,
+  getHappyWanStatus,
+  HappyWanError,
+} from "@/lib/ai/providers/happywan";
+import { isAuthRequired } from "@/lib/ai/server-keys";
+
+const HandleSchema = z.object({
+  endpoint: z.string().min(1).max(200),
+  requestId: z.string().min(8).max(64),
+});
+
+export async function POST(req: Request) {
+  if (isAuthRequired()) {
+    const { auth } = await import("@/lib/auth");
+    const session = await auth.api.getSession({ headers: req.headers });
+    if (!session?.user) {
+      return Response.json({ error: "Unauthorized." }, { status: 401 });
+    }
+  }
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return Response.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+
+  const parsed = HandleSchema.safeParse(body);
+  if (!parsed.success) {
+    return Response.json({ error: "Invalid HappyWan job handle." }, { status: 400 });
+  }
+
+  const handle = parsed.data;
+  try {
+    assertHappyWanHandle(handle);
+  } catch (err) {
+    return Response.json({ error: err instanceof Error ? err.message : "Invalid job handle." }, { status: 400 });
+  }
+
+  try {
+    const status = await getHappyWanStatus(handle);
+    if (status.status !== "COMPLETED") {
+      return Response.json(
+        { status: status.status, queuePosition: status.queuePosition },
+        { headers: { "cache-control": "no-store" } },
+      );
+    }
+
+    const video = await getHappyWanResult(handle);
+    return Response.json(
+      { status: "COMPLETED", queuePosition: 0, video },
+      { headers: { "cache-control": "no-store" } },
+    );
+  } catch (err) {
+    if (err instanceof HappyWanError) {
+      const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 502;
+      return Response.json(
+        { status: "FAILED", error: err.message, retryable: err.retryable },
+        { status, headers: { "cache-control": "no-store" } },
+      );
+    }
+    return Response.json(
+      { status: "FAILED", error: err instanceof Error ? err.message : "Video status check failed.", retryable: true },
+      { status: 502, headers: { "cache-control": "no-store" } },
+    );
+  }
+}

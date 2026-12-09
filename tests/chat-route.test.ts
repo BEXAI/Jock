@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { POST } from "@/app/api/chat/route";
+import { chatRateLimiter, POST } from "@/app/api/chat/route";
 import { GET as healthGet } from "@/app/api/health/route";
 import {
   extractGeminiError,
@@ -24,6 +24,7 @@ beforeEach(() => {
   delete process.env.GOOGLE_API_KEY;
   delete process.env.JOCKAI_CHAT_MODEL;
   resetGeminiRouterCircuits();
+  chatRateLimiter.reset();
 });
 
 afterEach(() => {

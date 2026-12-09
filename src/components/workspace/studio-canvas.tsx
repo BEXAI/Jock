@@ -138,7 +138,9 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
             style={{ aspectRatio: ASPECT_CSS[activeRatio] }}
             data-testid="canvas-frame"
           >
-            {activeSlide ? (
+            {asset?.kind === "video" && asset.videoUrl ? (
+              <video src={asset.videoUrl} controls playsInline className="size-full object-cover" />
+            ) : activeSlide ? (
               // eslint-disable-next-line @next/next/no-img-element -- generated data URLs and CDN previews
               <img src={activeSlide.imageUrl} alt={activeSlide.title ?? asset?.title ?? "Generated asset"} className="size-full object-cover" />
             ) : (
@@ -300,7 +302,18 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
           </button>
         )}
         {exporting && exporting !== "Packing…" && <p className="text-center text-[11px] text-danger">{exporting}</p>}
-        {activeSlide ? (
+        {asset?.kind === "video" && asset.videoUrl ? (
+          <a
+            href={asset.videoUrl}
+            download={`${baseName}.mp4`}
+            target="_blank"
+            rel="noreferrer"
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-full bg-accent text-sm font-medium text-accent-foreground hover:opacity-90"
+          >
+            <Download className="size-4" aria-hidden />
+            Download Video (MP4)
+          </a>
+        ) : activeSlide ? (
           <a
             href={activeSlide.imageUrl}
             download={downloadName}

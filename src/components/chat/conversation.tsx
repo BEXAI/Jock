@@ -1,11 +1,12 @@
 "use client";
 // Message list. Follows new output only while the reader is pinned to the bottom, so
 // scrolling up to read never gets yanked back down mid-stream.
-import { ArrowDown, LoaderCircle } from "lucide-react";
+import { ArrowDown } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatStatus } from "ai";
 import type { GeneratedAsset, JockaiUIMessage } from "@/types/chat";
 import { cn } from "@/lib/utils";
+import { LiveCountdownCard, ToolErrorCard, VideoJobCard, type UiToastNotice } from "./generation-status";
 import { GeneratedAssetCard, JobCard, ScheduleDraftCard } from "./job-card";
 
 const PIN_THRESHOLD_PX = 80;
@@ -17,6 +18,7 @@ export function Conversation({
   onRetry,
   onOpenCanvas,
   onSelectAsset,
+  onNotify,
 }: {
   messages: JockaiUIMessage[];
   status: ChatStatus;
@@ -24,6 +26,7 @@ export function Conversation({
   onRetry: () => void;
   onOpenCanvas: () => void;
   onSelectAsset: (asset: GeneratedAsset) => void;
+  onNotify: (notice: UiToastNotice) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const pinnedRef = useRef(true);
@@ -62,16 +65,18 @@ export function Conversation({
       <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto [overflow-anchor:none]">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-8 pb-6" role="log" aria-live="polite" aria-busy={status === "streaming" || waiting}>
           {messages.map((m) => (
-            <Message key={m.id} message={m} onOpenCanvas={onOpenCanvas} onSelectAsset={onSelectAsset} />
+            <Message
+              key={m.id}
+              message={m}
+              onOpenCanvas={onOpenCanvas}
+              onSelectAsset={onSelectAsset}
+              onNotify={onNotify}
+              onRetry={onRetry}
+            />
           ))}
           {waiting && <p className="shimmer text-sm">Thinking…</p>}
           {error && (
-            <div role="alert" className="flex items-center justify-between gap-3 rounded-2xl border border-danger/40 bg-danger/8 px-4 py-3 text-sm">
-              <span>{describeError(error)}</span>
-              <button type="button" onClick={onRetry} className="shrink-0 rounded-full border border-border bg-elevated px-3 py-1 text-xs font-medium hover:bg-surface-2">
-                Retry
-              </button>
-            </div>
+            <ToolErrorCard title="Request failed" message={describeError(error)} onRetry={onRetry} />
           )}
         </div>
       </div>
@@ -110,10 +115,14 @@ function Message({
   message,
   onOpenCanvas,
   onSelectAsset,
+  onNotify,
+  onRetry,
 }: {
   message: JockaiUIMessage;
   onOpenCanvas: () => void;
   onSelectAsset: (asset: GeneratedAsset) => void;
+  onNotify: (notice: UiToastNotice) => void;
+  onRetry: () => void;
 }) {
   const isUser = message.role === "user";
   return (
@@ -151,24 +160,28 @@ function Message({
             return <JobCard key={key} data={part.data} onOpen={onOpenCanvas} />;
           case "data-generated-asset":
             return <GeneratedAssetCard key={key} asset={part.data} onSelect={onSelectAsset} />;
+          case "data-video-job":
+            return <VideoJobCard key={key} job={part.data} onSelectAsset={onSelectAsset} onNotify={onNotify} onRetry={onRetry} />;
           case "data-schedule-draft":
             return <ScheduleDraftCard key={key} data={part.data} />;
           default: {
             if (typeof part.type === "string" && part.type.startsWith("tool-")) {
               const state = "state" in part ? String(part.state) : "";
               if (state === "input-streaming" || state === "input-available") {
-                const label =
-                  part.type === "tool-generate_carousel_slides"
-                    ? "Generating carousel slides…"
-                    : part.type === "tool-generate_social_image"
-                      ? "Generating visual asset…"
-                      : "Working…";
-                return (
-                  <div key={key} className="flex items-center gap-2 rounded-full border border-border bg-surface px-3 py-1.5 text-xs text-muted">
-                    <LoaderCircle className="size-3.5 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
-                    <span>{label}</span>
-                  </div>
-                );
+                return <LiveCountdownCard key={key} toolType={part.type} />;
+              }
+              if (state === "output-error") {
+                const errText =
+                  "errorText" in part && typeof part.errorText === "string" && part.errorText.trim()
+                    ? part.errorText
+                    : "The provider rejected or failed this generation request.";
+                return <ToolErrorCard key={key} title="Generation failed" message={errText} onRetry={onRetry} />;
+              }
+              if (state === "output-available" && "output" in part && part.output && typeof part.output === "object") {
+                const out = part.output as { ok?: boolean; error?: string };
+                if (out.ok === false && out.error) {
+                  return <ToolErrorCard key={key} title="Generation could not start" message={out.error} onRetry={onRetry} />;
+                }
               }
             }
             return null;

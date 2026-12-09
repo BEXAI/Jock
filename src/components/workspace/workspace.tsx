@@ -1,23 +1,27 @@
 "use client";
 // Three-pane chat workspace (spec §4): left rail · conversation + composer · Studio Canvas.
-// Works out of the box using server API keys with no sign-in required by default
-// (set NEXT_PUBLIC_REQUIRE_AUTH=true to re-enable the sign-in gate).
+// Sign-in is required in production builds and optional in development (see src/lib/auth-mode.ts;
+// NEXT_PUBLIC_REQUIRE_AUTH="true" or "false" overrides it).
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
-import { PanelRightOpen } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AlertTriangle, CheckCircle2, PanelRightOpen, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { authClient } from "@/lib/auth-client";
+import { requiresAuth } from "@/lib/auth-mode";
+import { compactMessagesForRequest } from "@/lib/chat/payload";
 import type { ChatRequestExtras, ComposerControlState } from "@/lib/composer/schema";
 import type { GeneratedAsset, JockaiUIMessage } from "@/types/chat";
 import { useComposerStore } from "@/stores/composer-store";
 import { Composer } from "@/components/chat/composer";
 import { Conversation } from "@/components/chat/conversation";
+import type { UiToastNotice } from "@/components/chat/generation-status";
+import { cn } from "@/lib/utils";
 import { LeftRail, type ThreadSummary } from "./left-rail";
 import { SignInDialog } from "./sign-in-dialog";
 import { StudioCanvas } from "./studio-canvas";
 import { useServerThreadSync } from "./thread-sync";
 
-const REQUIRE_AUTH = process.env.NEXT_PUBLIC_REQUIRE_AUTH === "true";
+const REQUIRE_AUTH = requiresAuth();
 const THREADS_KEY = "jockai-threads-v1";
 
 interface StoredThread {
@@ -152,15 +156,47 @@ export function Workspace() {
   const [authPending, setAuthPending] = useState(REQUIRE_AUTH);
   const [selectedAsset, setSelectedAsset] = useState<GeneratedAsset | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<UiToastNotice[]>([]);
   const activeThreadIdRef = useRef<string | null>(null);
   const threads = useSyncExternalStore(subscribeThreads, getThreadsSnapshot, getServerThreadsSnapshot);
   // Signed in: mirror threads to Postgres so a refresh or another device restores them.
   useServerThreadSync(signedIn, threads, saveStoredThreads);
 
-  const transport = useMemo(() => new DefaultChatTransport<JockaiUIMessage>({ api: "/api/chat" }), []);
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback((notice: UiToastNotice) => {
+    setToasts((prev) => [notice, ...prev.filter((t) => t.id !== notice.id)].slice(0, 3));
+  }, []);
+
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport<JockaiUIMessage>({
+        api: "/api/chat",
+        // Don't resend base64 images from earlier turns; the server caps the body size.
+        prepareSendMessagesRequest: ({ messages: outgoing, body, id, trigger, messageId }) => ({
+          body: { ...body, id, trigger, messageId, messages: compactMessagesForRequest(outgoing) },
+        }),
+      }),
+    [],
+  );
   const { messages, sendMessage, status, stop, error, regenerate, setMessages, clearError } = useChat<JockaiUIMessage>({
     transport,
     throttle: 50,
+    onError: (err) => {
+      pushToast({
+        id: "chat-error",
+        tone: "error",
+        title: "Generation failed",
+        message: err.message || "Something went wrong while generating a reply.",
+        actionLabel: "Retry",
+        onAction: () => {
+          dismissToast("chat-error");
+          void regenerate({ body: { composer: useComposerStore.getState().composer } satisfies ChatRequestExtras });
+        },
+      });
+    },
     onData: (part) => {
       if (part.type === "data-generated-asset") {
         setSelectedAsset(part.data);
@@ -169,6 +205,22 @@ export function Workspace() {
     },
     onFinish: ({ messages: finalMessages }) => {
       if (finalMessages.length === 0) return;
+      const last = finalMessages.at(-1);
+      if (last?.role === "assistant") {
+        for (const p of last.parts) {
+          if (typeof p.type === "string" && p.type.startsWith("tool-") && "state" in p) {
+            if (p.state === "output-error") {
+              const msg = "errorText" in p && typeof p.errorText === "string" ? p.errorText : "Media generation failed.";
+              pushToast({ id: `tool-err-${last.id}`, tone: "error", title: "Generation failed", message: msg });
+            } else if (p.state === "output-available" && "output" in p && p.output && typeof p.output === "object") {
+              const out = p.output as { ok?: boolean; error?: string };
+              if (out.ok === false && out.error) {
+                pushToast({ id: `tool-fail-${last.id}`, tone: "error", title: "Generation could not start", message: out.error });
+              }
+            }
+          }
+        }
+      }
       const id = activeThreadIdRef.current ?? `thr_${Date.now().toString(36)}`;
       activeThreadIdRef.current = id;
       setActiveThreadId(id);
@@ -279,6 +331,7 @@ export function Workspace() {
               onRetry={() => void regenerate({ body: { composer: useComposerStore.getState().composer } satisfies ChatRequestExtras })}
               onOpenCanvas={() => setCanvasOpen(true)}
               onSelectAsset={handleSelectAsset}
+              onNotify={pushToast}
             />
             <div className="mx-auto w-full max-w-3xl px-4 pb-5">
               <Composer busy={busy} onSubmit={submit} onStop={() => void stop()} placement="top" />
@@ -299,6 +352,55 @@ export function Workspace() {
 
       {canvasOpen && <StudioCanvas asset={selectedAsset} onClose={() => setCanvasOpen(false)} />}
       {REQUIRE_AUTH && <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} />}
+      {toasts.length > 0 && (
+        <div
+          aria-live="assertive"
+          className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2"
+        >
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              role={t.tone === "error" ? "alert" : "status"}
+              className={cn(
+                "pointer-events-auto flex items-start gap-2.5 rounded-2xl border bg-elevated p-3.5 shadow-2xl",
+                t.tone === "error" && "border-danger/50",
+                t.tone === "warning" && "border-warning/50",
+                t.tone === "success" && "border-success/50",
+              )}
+            >
+              {t.tone === "success" ? (
+                <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
+              ) : (
+                <AlertTriangle className={cn("mt-0.5 size-4 shrink-0", t.tone === "warning" ? "text-warning" : "text-danger")} aria-hidden />
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-foreground">{t.title}</p>
+                <p className="mt-0.5 text-xs leading-5 text-muted">{t.message}</p>
+                {t.actionLabel && t.onAction && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      t.onAction?.();
+                      dismissToast(t.id);
+                    }}
+                    className="mt-2 rounded-full bg-accent px-3 py-1 text-xs font-medium text-accent-foreground hover:opacity-90"
+                  >
+                    {t.actionLabel}
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => dismissToast(t.id)}
+                aria-label="Dismiss notification"
+                className="-m-1 rounded-lg p-1 text-muted hover:bg-surface-2 hover:text-foreground"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
