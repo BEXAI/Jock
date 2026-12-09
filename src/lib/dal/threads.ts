@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ComposerControlStateSchema, DEFAULT_COMPOSER_STATE } from "@/lib/composer/schema";
 import type { Db } from "@/lib/db/client";
@@ -110,7 +110,8 @@ export async function saveThread(db: Db, ctx: WorkspaceContext, input: SaveThrea
   const messages = stripInlineMedia(data.messages);
   if (Buffer.byteLength(JSON.stringify(messages)) > MAX_THREAD_JSON_BYTES) throw new ThreadTooLargeError();
   const composer = data.composer ?? DEFAULT_COMPOSER_STATE;
-  const now = new Date();
+  // Database clock (microseconds): a JS Date can tie within one millisecond and scramble ordering.
+  const now = sql`clock_timestamp()`;
 
   const rows = await db
     .insert(chatThreads)
