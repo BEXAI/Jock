@@ -1,6 +1,7 @@
 import "server-only";
 import { GoogleGenAI } from "@google/genai";
-import { getImageModelCandidates, getServerApiKeys } from "./server-keys";
+import { extractGeminiError, recordModelFailure, recordModelSuccess, selectImageModels } from "./gemini-router";
+import { getServerApiKeys } from "./server-keys";
 
 export interface GenerateImageOptions {
   prompt: string;
@@ -16,16 +17,9 @@ export interface GenerateImageResult {
   modelUsed: string;
 }
 
-function isRetryableModelError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /404|not found|not supported|unsupported|permission|403|invalid argument|image_size|aspect_ratio|model/i.test(
-    msg,
-  );
-}
-
 /**
- * Generates an image via Google GenAI using the server's GEMINI_API_KEY, falling back
- * across available Gemini image models when a newer frontier model isn't enabled on the key.
+ * Generates an image via Google GenAI using the server's GEMINI_API_KEY, routing across
+ * healthy Gemini image models with automatic circuit-breaker failover.
  */
 export async function generateImageWithGemini(opts: GenerateImageOptions): Promise<GenerateImageResult> {
   const apiKey = opts.apiKey ?? getServerApiKeys().geminiApiKey;
@@ -38,11 +32,10 @@ export async function generateImageWithGemini(opts: GenerateImageOptions): Promi
     ? opts.prompt.replace(/\b(white|solid|checkerboard)\s+background\b/gi, "").trim()
     : opts.prompt.trim();
 
-  const models = getImageModelCandidates();
-  let lastError: unknown = null;
+  const models = selectImageModels();
+  let lastMessage = "Failed to generate image with configured Gemini models.";
 
   for (const model of models) {
-    // First try with aspectRatio + imageSize, then retry with just aspectRatio if imageSize is unsupported.
     const configs = [
       {
         responseModalities: ["IMAGE", "TEXT"] as string[],
@@ -57,18 +50,19 @@ export async function generateImageWithGemini(opts: GenerateImageOptions): Promi
       },
     ];
 
-    for (const config of configs) {
+    for (let i = 0; i < configs.length; i++) {
       try {
         const res = await ai.models.generateContent({
           model,
           contents: sanitizedPrompt,
-          config,
+          config: configs[i],
         });
 
         const parts = res.candidates?.[0]?.content?.parts ?? [];
         for (const part of parts) {
           if (part.inlineData?.data) {
             const mimeType = part.inlineData.mimeType || "image/png";
+            recordModelSuccess(model);
             return {
               dataUrl: `data:${mimeType};base64,${part.inlineData.data}`,
               mimeType,
@@ -76,18 +70,23 @@ export async function generateImageWithGemini(opts: GenerateImageOptions): Promi
             };
           }
         }
-        lastError = new Error(`Model ${model} returned no image bytes.`);
+        lastMessage = `Model ${model} returned no image bytes.`;
         break;
       } catch (err) {
-        lastError = err;
-        if (!isRetryableModelError(err)) {
-          throw err;
+        const info = extractGeminiError(err, apiKey);
+        lastMessage = info.message;
+        // If the first config failed because imageSize wasn't supported, try the simpler config on the same model.
+        if (i === 0 && /image_size|imageSize|invalid argument|400/i.test(info.message)) {
+          continue;
         }
+        recordModelFailure(model, err, apiKey);
+        if (!info.failover) {
+          throw new Error(info.message);
+        }
+        break;
       }
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Failed to generate image with configured Gemini models.");
+  throw new Error(lastMessage);
 }

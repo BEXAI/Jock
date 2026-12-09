@@ -1,3 +1,4 @@
+import { getCircuitSnapshot, selectChatModels, selectImageModels } from "@/lib/ai/gemini-router";
 import { getServerApiKeys, isAuthRequired } from "@/lib/ai/server-keys";
 
 export async function GET(req?: Request) {
@@ -14,6 +15,11 @@ export async function GET(req?: Request) {
         fal: Boolean(keys.falKey),
         kie: Boolean(keys.kieApiKey),
         dashscope: Boolean(keys.dashscopeApiKey),
+      },
+      routing: {
+        chatModels: selectChatModels("fast"),
+        imageModels: selectImageModels(),
+        openCircuits: getCircuitSnapshot(),
       },
     },
     { headers: { "cache-control": "no-store" } },
