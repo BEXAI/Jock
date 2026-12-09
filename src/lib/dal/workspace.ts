@@ -1,7 +1,8 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "@/lib/db/client";
-import { member } from "@/lib/db/schema";
+import { member, organization } from "@/lib/db/schema";
 import { ForbiddenError } from "./errors";
 import { getViewer, requireViewer, type Viewer } from "./session";
 
@@ -26,6 +27,36 @@ export async function getMembershipRole(db: Db, organizationId: string, userId: 
   return parseRole(rows[0]?.role);
 }
 
+/**
+ * The workspace to use when the session has no active organization: the user's oldest
+ * membership, or a new personal workspace (owner) on first use. Idempotent under races: the slug
+ * is unique per user, so a concurrent second insert fails and we re-read.
+ */
+export async function ensurePersonalWorkspace(db: Db, viewer: Viewer): Promise<string> {
+  const existing = await db
+    .select({ organizationId: member.organizationId })
+    .from(member)
+    .where(eq(member.userId, viewer.userId))
+    .orderBy(asc(member.createdAt))
+    .limit(1);
+  if (existing[0]) return existing[0].organizationId;
+
+  const orgId = `org_${randomUUID()}`;
+  const slug = `personal-${viewer.userId}`.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 60);
+  try {
+    await db.transaction(async (tx) => {
+      const now = new Date();
+      await tx.insert(organization).values({ id: orgId, name: viewer.name ? `${viewer.name}'s workspace` : "My workspace", slug, createdAt: now });
+      await tx.insert(member).values({ id: `mem_${randomUUID()}`, organizationId: orgId, userId: viewer.userId, role: "owner", createdAt: now });
+    });
+    return orgId;
+  } catch (err) {
+    const again = await db.select({ organizationId: member.organizationId }).from(member).where(eq(member.userId, viewer.userId)).limit(1);
+    if (again[0]) return again[0].organizationId;
+    throw err;
+  }
+}
+
 export interface WorkspaceContext {
   viewer: Viewer;
   organizationId: string;
@@ -33,7 +64,7 @@ export interface WorkspaceContext {
 }
 
 export interface RequireWorkspaceOptions {
-  /** Defaults to the session's active organization. */
+  /** Defaults to the session's active organization, else the user's first (or a new personal) workspace. */
   organizationId?: string;
   /** Roles allowed through. Defaults to every member. */
   allow?: readonly OrgRole[];
@@ -49,10 +80,8 @@ export interface RequireWorkspaceOptions {
  */
 export async function requireWorkspace(headers: Headers, opts: RequireWorkspaceOptions = {}): Promise<WorkspaceContext> {
   const viewer = await requireViewer(headers, opts.resolveViewer ?? getViewer);
-  const organizationId = opts.organizationId ?? viewer.activeOrganizationId;
-  if (!organizationId) throw new ForbiddenError("Pick a workspace first.");
-
   const db = opts.db ?? (await import("@/lib/db/client")).getDb();
+  const organizationId = opts.organizationId ?? viewer.activeOrganizationId ?? (await ensurePersonalWorkspace(db, viewer));
   const role = await getMembershipRole(db, organizationId, viewer.userId);
   if (!role) throw new ForbiddenError();
   const allow = opts.allow ?? ORG_ROLES;

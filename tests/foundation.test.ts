@@ -194,15 +194,31 @@ describe("data access layer", () => {
     await expect(
       requireWorkspace(new Headers(), { resolveViewer: resolveAs({ ...viewer, userId: "u-dal-2" }), db }),
     ).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(
-      requireWorkspace(new Headers(), { resolveViewer: resolveAs({ ...viewer, activeOrganizationId: null }), db }),
-    ).rejects.toBeInstanceOf(ForbiddenError);
+    // No active org: falls back to the user's oldest membership.
+    expect(await requireWorkspace(new Headers(), { resolveViewer: resolveAs({ ...viewer, activeOrganizationId: null }), db })).toMatchObject({
+      organizationId: "org-dal-1",
+      role: "owner",
+    });
     await expect(
       requireWorkspace(new Headers(), { resolveViewer: resolveAs(viewer), db, organizationId: "org-dal-2", allow: ["owner", "admin"] }),
     ).rejects.toThrow(/role/);
     await expect(requireWorkspace(new Headers(), { resolveViewer: resolveAs(null), db })).rejects.toBeInstanceOf(
       UnauthorizedError,
     );
+  });
+
+  it("creates one personal workspace for a user with no memberships, even under races", async () => {
+    const db = createDb(pool);
+    const loner: Viewer = { userId: "u-dal-2", email: "b@example.com", name: "B", activeOrganizationId: null };
+    const [a, b] = await Promise.all([
+      requireWorkspace(new Headers(), { resolveViewer: resolveAs(loner), db }),
+      requireWorkspace(new Headers(), { resolveViewer: resolveAs(loner), db }),
+    ]);
+    expect(a.organizationId).toBe(b.organizationId);
+    expect(a.role).toBe("owner");
+    const { rows } = await pool.query(`SELECT count(*)::int n FROM member WHERE user_id = 'u-dal-2'`);
+    expect(rows[0].n).toBe(1);
+    await pool.query(`DELETE FROM organization WHERE id = $1`, [a.organizationId]);
   });
 
   it("maps DAL errors to JSON responses and leaves others alone", async () => {

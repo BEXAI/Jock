@@ -168,3 +168,12 @@ describe("thread routes", () => {
     spy.mockRestore();
   });
 });
+
+describe("browser thread sync", () => {
+  it("merges local and server threads, newest copy wins, newest first, capped", async () => {
+    const { mergeThreads } = await import("@/components/workspace/thread-sync");
+    const t = (id: string, updatedAt: number) => ({ id, title: id, updatedAt, messages: [] });
+    const merged = mergeThreads([t("a", 5), t("b", 1)], [t("a", 3), t("c", 9)], 2);
+    expect(merged.map((x) => [x.id, x.updatedAt])).toEqual([["c", 9], ["a", 5]]);
+  });
+});

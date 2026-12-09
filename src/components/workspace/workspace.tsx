@@ -15,6 +15,7 @@ import { Conversation } from "@/components/chat/conversation";
 import { LeftRail, type ThreadSummary } from "./left-rail";
 import { SignInDialog } from "./sign-in-dialog";
 import { StudioCanvas } from "./studio-canvas";
+import { useServerThreadSync } from "./thread-sync";
 
 const REQUIRE_AUTH = process.env.NEXT_PUBLIC_REQUIRE_AUTH === "true";
 const THREADS_KEY = "jockai-threads-v1";
@@ -153,6 +154,8 @@ export function Workspace() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const threads = useSyncExternalStore(subscribeThreads, getThreadsSnapshot, getServerThreadsSnapshot);
+  // Signed in: mirror threads to Postgres so a refresh or another device restores them.
+  useServerThreadSync(signedIn, threads, saveStoredThreads);
 
   const transport = useMemo(() => new DefaultChatTransport<JockaiUIMessage>({ api: "/api/chat" }), []);
   const { messages, sendMessage, status, stop, error, regenerate, setMessages, clearError } = useChat<JockaiUIMessage>({
