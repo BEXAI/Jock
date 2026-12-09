@@ -1,0 +1,35 @@
+# Render Blueprint for Jockai (Next.js 16 on Node 24)
+# Put this file in the root of the BEXAI/Jock repo, push it,
+# then in Render choose New > Blueprint and pick the repo.
+
+services:
+  - type: web
+    name: jockai
+    runtime: node
+    plan: free
+    branch: main
+    autoDeploy: true
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: 24.13.0
+      # Neon pooled URL (keep the database on Neon; Render's free Postgres is deleted after 30 days)
+      - key: DATABASE_URL
+        sync: false
+      # Neon unpooled URL, used by drizzle-kit migrations
+      - key: DIRECT_URL
+        sync: false
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      # Set to the Render URL once it exists, for example https://jockai.onrender.com
+      - key: BETTER_AUTH_URL
+        sync: false
+      # 64 hex characters: run  openssl rand -hex 32  and paste the result
+      - key: OAUTH_TOKEN_ENC_KEY
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
