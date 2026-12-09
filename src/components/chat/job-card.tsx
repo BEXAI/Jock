@@ -1,6 +1,6 @@
 "use client";
 // Inline cards for job handles, generated assets, and schedule drafts.
-import { Clapperboard, Download, GalleryHorizontal, Image as ImageIcon, CalendarRange, LoaderCircle, Sparkles } from "lucide-react";
+import { Clapperboard, Download, GalleryHorizontal, Image as ImageIcon, CalendarRange, LoaderCircle, Sparkles, Wand2 } from "lucide-react";
 import type { GeneratedAsset, JockaiDataParts } from "@/types/chat";
 import { JobProgress } from "./job-progress";
 
@@ -36,7 +36,15 @@ export function JobCard({ data, onOpen }: { data: JockaiDataParts["job-handle"];
   );
 }
 
-export function GeneratedAssetCard({ asset, onSelect }: { asset: GeneratedAsset; onSelect: (asset: GeneratedAsset) => void }) {
+export function GeneratedAssetCard({
+  asset,
+  onSelect,
+  onIterate,
+}: {
+  asset: GeneratedAsset;
+  onSelect: (asset: GeneratedAsset) => void;
+  onIterate?: (asset: GeneratedAsset) => void;
+}) {
   const first = asset.slides[0];
   const ext = first?.mimeType?.includes("jpeg") ? "jpg" : "png";
   const safeName = asset.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || asset.assetId;
@@ -74,6 +82,17 @@ export function GeneratedAssetCard({ asset, onSelect }: { asset: GeneratedAsset;
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {onIterate && (
+            <button
+              type="button"
+              onClick={() => onIterate(asset)}
+              title="Attach to prompt to modify or iterate"
+              className="flex h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-muted hover:bg-surface-2 hover:text-foreground"
+            >
+              <Wand2 className="size-3.5" aria-hidden />
+              Iterate
+            </button>
+          )}
           {first && (
             <a
               href={first.imageUrl}

@@ -8,6 +8,7 @@ import { AlertTriangle, CheckCircle2, PanelRightOpen, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { authClient } from "@/lib/auth-client";
 import { requiresAuth } from "@/lib/auth-mode";
+import { toFileUIParts, type PromptAttachment } from "@/lib/chat/attachments";
 import { compactMessagesForRequest } from "@/lib/chat/payload";
 import type { ChatRequestExtras, ComposerControlState } from "@/lib/composer/schema";
 import type { GeneratedAsset, JockaiUIMessage } from "@/types/chat";
@@ -150,6 +151,8 @@ export function Workspace() {
   const canvasOpen = useComposerStore((s) => s.canvasOpen);
   const setCanvasOpen = useComposerStore((s) => s.setCanvasOpen);
   const setDraft = useComposerStore((s) => s.setDraft);
+  const addAttachments = useComposerStore((s) => s.addAttachments);
+  const clearAttachments = useComposerStore((s) => s.clearAttachments);
   const patchComposer = useComposerStore((s) => s.patchComposer);
   const [signInOpen, setSignInOpen] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
@@ -239,7 +242,7 @@ export function Workspace() {
     void useComposerStore.persist.rehydrate();
   }, []);
 
-  const submit = (text: string) => {
+  const submit = (text: string, attached: PromptAttachment[]) => {
     if (REQUIRE_AUTH && !signedIn) {
       setSignInOpen(true);
       return;
@@ -250,9 +253,44 @@ export function Workspace() {
       setActiveThreadId(id);
     }
     const body: ChatRequestExtras = { composer: useComposerStore.getState().composer };
+    const files = attached.length > 0 ? toFileUIParts(attached) : undefined;
     setDraft("");
-    void sendMessage({ text }, { body });
+    clearAttachments();
+    void sendMessage(files ? { text, files } : { text }, { body });
   };
+
+  const handleIterateAsset = useCallback(
+    (asset: GeneratedAsset) => {
+      if (asset.kind === "video" && asset.videoUrl) {
+        addAttachments([
+          {
+            id: `gen_${asset.assetId}`,
+            kind: "video",
+            name: `${asset.title}.mp4`,
+            mediaType: "video/mp4",
+            url: asset.videoUrl,
+            source: "generated",
+          },
+        ]);
+      } else {
+        const slide = asset.slides[0];
+        if (!slide?.imageUrl) return;
+        const ext = slide.mimeType.includes("jpeg") ? "jpg" : "png";
+        addAttachments([
+          {
+            id: `gen_${asset.assetId}`,
+            kind: "image",
+            name: `${asset.title}.${ext}`,
+            mediaType: slide.mimeType || "image/png",
+            url: slide.imageUrl,
+            source: "generated",
+          },
+        ]);
+      }
+      document.getElementById("jockai-prompt")?.focus();
+    },
+    [addAttachments],
+  );
 
   const newChat = () => {
     void stop();
@@ -331,6 +369,7 @@ export function Workspace() {
               onRetry={() => void regenerate({ body: { composer: useComposerStore.getState().composer } satisfies ChatRequestExtras })}
               onOpenCanvas={() => setCanvasOpen(true)}
               onSelectAsset={handleSelectAsset}
+              onIterateAsset={handleIterateAsset}
               onNotify={pushToast}
             />
             <div className="mx-auto w-full max-w-3xl px-4 pb-5">
@@ -350,7 +389,7 @@ export function Workspace() {
         )}
       </main>
 
-      {canvasOpen && <StudioCanvas asset={selectedAsset} onClose={() => setCanvasOpen(false)} />}
+      {canvasOpen && <StudioCanvas asset={selectedAsset} onClose={() => setCanvasOpen(false)} onIterate={handleIterateAsset} />}
       {REQUIRE_AUTH && <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} />}
       {toasts.length > 0 && (
         <div

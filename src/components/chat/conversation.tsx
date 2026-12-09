@@ -18,6 +18,7 @@ export function Conversation({
   onRetry,
   onOpenCanvas,
   onSelectAsset,
+  onIterateAsset,
   onNotify,
 }: {
   messages: JockaiUIMessage[];
@@ -26,6 +27,7 @@ export function Conversation({
   onRetry: () => void;
   onOpenCanvas: () => void;
   onSelectAsset: (asset: GeneratedAsset) => void;
+  onIterateAsset: (asset: GeneratedAsset) => void;
   onNotify: (notice: UiToastNotice) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -70,6 +72,7 @@ export function Conversation({
               message={m}
               onOpenCanvas={onOpenCanvas}
               onSelectAsset={onSelectAsset}
+              onIterateAsset={onIterateAsset}
               onNotify={onNotify}
               onRetry={onRetry}
             />
@@ -115,12 +118,14 @@ function Message({
   message,
   onOpenCanvas,
   onSelectAsset,
+  onIterateAsset,
   onNotify,
   onRetry,
 }: {
   message: JockaiUIMessage;
   onOpenCanvas: () => void;
   onSelectAsset: (asset: GeneratedAsset) => void;
+  onIterateAsset: (asset: GeneratedAsset) => void;
   onNotify: (notice: UiToastNotice) => void;
   onRetry: () => void;
 }) {
@@ -150,18 +155,35 @@ function Message({
               </details>
             ) : null;
           case "file":
-            return part.mediaType.startsWith("image/") ? (
-              // eslint-disable-next-line @next/next/no-img-element -- user attachments are arbitrary data/blob URLs
-              <img key={key} src={part.url} alt={part.filename ?? "Attachment"} className="max-h-64 rounded-2xl border border-border" />
-            ) : (
+            if (part.mediaType.startsWith("image/")) {
+              return (
+                // eslint-disable-next-line @next/next/no-img-element -- user attachments are arbitrary data/blob/CDN URLs
+                <img key={key} src={part.url} alt={part.filename ?? "Attachment"} className="max-h-64 rounded-2xl border border-border object-contain" />
+              );
+            }
+            if (part.mediaType.startsWith("video/")) {
+              return (
+                <video key={key} src={part.url} controls playsInline className="max-h-64 max-w-sm rounded-2xl border border-border bg-black" />
+              );
+            }
+            return (
               <span key={key} className="rounded-xl border border-border px-3 py-1.5 text-xs text-muted">{part.filename ?? part.mediaType}</span>
             );
           case "data-job-handle":
             return <JobCard key={key} data={part.data} onOpen={onOpenCanvas} />;
           case "data-generated-asset":
-            return <GeneratedAssetCard key={key} asset={part.data} onSelect={onSelectAsset} />;
+            return <GeneratedAssetCard key={key} asset={part.data} onSelect={onSelectAsset} onIterate={onIterateAsset} />;
           case "data-video-job":
-            return <VideoJobCard key={key} job={part.data} onSelectAsset={onSelectAsset} onNotify={onNotify} onRetry={onRetry} />;
+            return (
+              <VideoJobCard
+                key={key}
+                job={part.data}
+                onSelectAsset={onSelectAsset}
+                onIterateAsset={onIterateAsset}
+                onNotify={onNotify}
+                onRetry={onRetry}
+              />
+            );
           case "data-schedule-draft":
             return <ScheduleDraftCard key={key} data={part.data} />;
           default: {

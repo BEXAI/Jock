@@ -4,20 +4,30 @@
 import {
   ArrowUp,
   CalendarClock,
+  CircleAlert,
   Coins,
   Cpu,
+  Film,
   Info,
   LayoutGrid,
   Minus,
+  Paperclip,
   Plus,
   Ratio,
   Sparkles,
   Square,
   TriangleAlert,
   Wand2,
-  CircleAlert,
+  X,
 } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  ACCEPTED_MEDIA_ACCEPT,
+  formatBytes,
+  MAX_ATTACHMENTS,
+  prepareFileAttachment,
+  type PromptAttachment,
+} from "@/lib/chat/attachments";
 import { estimateCredits } from "@/lib/composer/estimate";
 import { hasBlockingIssue, resolveComposer, validateComposer, type ComposerIssue } from "@/lib/composer/constraints";
 import {
@@ -67,15 +77,22 @@ export function Composer({
   placement,
 }: {
   busy: boolean;
-  onSubmit: (text: string) => void;
+  onSubmit: (text: string, attachments: PromptAttachment[]) => void;
   onStop: () => void;
   placement: "top" | "bottom";
 }) {
   const composer = useComposerStore((s) => s.composer);
   const draft = useComposerStore((s) => s.draft);
   const setDraft = useComposerStore((s) => s.setDraft);
+  const attachments = useComposerStore((s) => s.attachments);
+  const addAttachments = useComposerStore((s) => s.addAttachments);
+  const removeAttachment = useComposerStore((s) => s.removeAttachment);
   const patch = useComposerStore((s) => s.patchComposer);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [readingFiles, setReadingFiles] = useState(false);
 
   const issues = useMemo(() => validateComposer(composer), [composer]);
   const resolved = useMemo(() => resolveComposer(composer), [composer]);
@@ -88,7 +105,7 @@ export function Composer({
   const spec = PLATFORM_SPECS[composer.platform];
   const showImage = resolved.kind !== "video";
   const showVideo = resolved.kind === "video" || resolved.kind === "pack";
-  const canSend = draft.trim().length > 0 && !blocked && !busy;
+  const canSend = (draft.trim().length > 0 || attachments.length > 0) && !blocked && !busy && !readingFiles;
 
   // Grow with content up to ~12 lines without layout jump.
   useLayoutEffect(() => {
@@ -98,9 +115,38 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 288)}px`;
   }, [draft]);
 
+  const handleFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const remainingSlots = MAX_ATTACHMENTS - attachments.length;
+    if (remainingSlots <= 0) {
+      setAttachError(`You can attach up to ${MAX_ATTACHMENTS} assets per prompt.`);
+      return;
+    }
+
+    setAttachError(null);
+    setReadingFiles(true);
+    try {
+      const toProcess = files.slice(0, remainingSlots);
+      const results = await Promise.all(toProcess.map((f) => prepareFileAttachment(f)));
+      const accepted = results.map((r) => r.attachment).filter((a): a is PromptAttachment => Boolean(a));
+      const errors = results.map((r) => r.error).filter((e): e is string => Boolean(e));
+      if (files.length > remainingSlots) {
+        errors.push(`Only the first ${remainingSlots} file(s) were added (max ${MAX_ATTACHMENTS} per prompt).`);
+      }
+      if (accepted.length > 0) addAttachments(accepted);
+      if (errors.length > 0) setAttachError(errors[0]);
+    } finally {
+      setReadingFiles(false);
+    }
+  };
+
   const submit = () => {
     if (!canSend) return;
-    onSubmit(draft.trim());
+    setAttachError(null);
+    const promptText = draft.trim() || "Iterate on the attached asset.";
+    onSubmit(promptText, attachments);
   };
 
   return (
@@ -110,8 +156,89 @@ export function Composer({
           e.preventDefault();
           submit();
         }}
-        className="rounded-3xl border border-border bg-elevated shadow-xl shadow-black/20 focus-within:border-subtle"
+        onDragOver={(e) => {
+          if (Array.from(e.dataTransfer.types).includes("Files")) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragging(false);
+          if (e.dataTransfer.files?.length) void handleFiles(e.dataTransfer.files);
+        }}
+        className={cn(
+          "relative rounded-3xl border bg-elevated shadow-xl shadow-black/20 transition-colors focus-within:border-subtle",
+          dragging ? "border-accent ring-2 ring-accent/30" : "border-border",
+        )}
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={ACCEPTED_MEDIA_ACCEPT}
+          multiple
+          className="hidden"
+          aria-label="Attach images or videos"
+          onChange={(e) => {
+            if (e.target.files?.length) void handleFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+
+        {dragging && (
+          <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-3xl bg-elevated/90 backdrop-blur-xs">
+            <p className="flex items-center gap-2 text-sm font-medium text-accent">
+              <Paperclip className="size-4" aria-hidden />
+              Drop images or videos to attach for modification
+            </p>
+          </div>
+        )}
+
+        {attachments.length > 0 && (
+          <ul
+            aria-label="Attached assets"
+            className="flex flex-wrap gap-2 border-b border-border/60 px-4 pt-3.5 pb-2.5"
+          >
+            {attachments.map((att) => (
+              <li
+                key={att.id}
+                className="group relative flex max-w-[220px] items-center gap-2 rounded-2xl border border-border bg-surface p-1.5 pr-7"
+              >
+                {att.kind === "image" ? (
+                  // eslint-disable-next-line @next/next/no-img-element -- local upload or generated preview
+                  <img
+                    src={att.url}
+                    alt={att.name}
+                    className="size-10 shrink-0 rounded-xl border border-border/60 object-cover"
+                  />
+                ) : (
+                  <span className="grid size-10 shrink-0 place-items-center rounded-xl border border-border/60 bg-background text-accent">
+                    <Film className="size-4.5" aria-hidden />
+                  </span>
+                )}
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-medium text-foreground">{att.name}</p>
+                  <p className="truncate text-[10px] text-subtle">
+                    {att.source === "generated" ? "Iterating" : att.kind === "video" ? "Video" : "Image"}
+                    {att.sizeBytes ? ` · ${formatBytes(att.sizeBytes)}` : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeAttachment(att.id)}
+                  aria-label={`Remove ${att.name}`}
+                  className="absolute top-1.5 right-1.5 grid size-5 place-items-center rounded-full text-subtle hover:bg-surface-2 hover:text-foreground"
+                >
+                  <X className="size-3" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
         <label htmlFor="jockai-prompt" className="sr-only">Describe the post you want to make</label>
         <textarea
           id="jockai-prompt"
@@ -120,17 +247,44 @@ export function Composer({
           value={draft}
           maxLength={20_000}
           onChange={(e) => setDraft(e.target.value)}
+          onPaste={(e) => {
+            const pastedFiles = Array.from(e.clipboardData?.files ?? []);
+            if (pastedFiles.length > 0) {
+              e.preventDefault();
+              void handleFiles(pastedFiles);
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
             }
           }}
-          placeholder="Describe a post, carousel or Reel…"
+          placeholder={
+            attachments.length > 0
+              ? "Describe how you want to modify or iterate on the attached asset(s)…"
+              : "Describe a post, carousel or Reel… or attach an image/video"
+          }
           className="block max-h-72 min-h-14 w-full resize-none bg-transparent px-5 pt-4 pb-2 text-[15px] leading-6 text-foreground placeholder:text-subtle focus:outline-none"
         />
 
         <div className="flex flex-wrap items-center gap-1.5 px-3 pb-3">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={busy || readingFiles || attachments.length >= MAX_ATTACHMENTS}
+            title="Attach images or videos to iterate on"
+            aria-label="Attach images or videos"
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors disabled:opacity-40",
+              attachments.length > 0
+                ? "border-accent/50 bg-accent/10 text-accent hover:bg-accent/15"
+                : "border-border bg-surface text-muted hover:bg-surface-2 hover:text-foreground",
+            )}
+          >
+            <Paperclip className="size-3.5" aria-hidden />
+            <span>{readingFiles ? "Reading…" : attachments.length > 0 ? `Attach (${attachments.length})` : "Attach"}</span>
+          </button>
           <PillMenu icon={<LayoutGrid />} label="Platform & Format" value={spec.short} tone={pillTone(issues, "platform")} placement={placement}>
             <MenuGroup>
               {PLATFORM_FORMATS.map((p) => (
@@ -306,6 +460,17 @@ export function Composer({
         </div>
       </form>
 
+      {attachError && (
+        <div role="alert" className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/8 px-3 py-2 text-xs text-foreground">
+          <span className="flex items-center gap-2">
+            <CircleAlert className="size-3.5 shrink-0 text-danger" aria-hidden />
+            {attachError}
+          </span>
+          <button type="button" onClick={() => setAttachError(null)} aria-label="Dismiss attachment error" className="text-subtle hover:text-foreground">
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
       {issues.length > 0 && <IssueList issues={issues} onFix={patch} />}
     </div>
   );

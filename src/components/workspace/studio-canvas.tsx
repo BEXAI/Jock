@@ -1,7 +1,7 @@
 "use client";
 // Right-hand Studio Canvas drawer, resizable 460–560 px (spec §4). Shows generated assets or
 // the live frame for the current settings with platform safe zones and one-click download.
-import { ArrowLeft, ArrowRight, Check, Copy, Download, FileArchive, Grid3x3, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Copy, Download, FileArchive, Grid3x3, Wand2, X } from "lucide-react";
 import { useRef, useState } from "react";
 import { IG_API_MAX_SLIDES, moveSlide, splitForInstagram } from "@/lib/carousel/blueprint";
 import { exportKit } from "@/lib/carousel/zip";
@@ -13,7 +13,15 @@ import type { GeneratedAsset, GeneratedSlide } from "@/types/chat";
 
 const ASPECT_CSS: Record<string, string> = { "4:5": "4 / 5", "9:16": "9 / 16", "1:1": "1 / 1", "16:9": "16 / 9", "21:9": "21 / 9", "3:4": "3 / 4" };
 
-export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null; onClose: () => void }) {
+export function StudioCanvas({
+  asset,
+  onClose,
+  onIterate,
+}: {
+  asset: GeneratedAsset | null;
+  onClose: () => void;
+  onIterate?: (asset: GeneratedAsset) => void;
+}) {
   const composer = useComposerStore((s) => s.composer);
   const width = useComposerStore((s) => s.canvasWidth);
   const setWidth = useComposerStore((s) => s.setCanvasWidth);
@@ -290,6 +298,16 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
       </div>
 
       <footer className="space-y-2 border-t border-border p-4">
+        {asset && onIterate && (
+          <button
+            type="button"
+            onClick={() => onIterate(asset)}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-border text-sm font-medium hover:bg-surface-2"
+          >
+            <Wand2 className="size-4" aria-hidden />
+            Attach to prompt &amp; iterate
+          </button>
+        )}
         {asset && deckSlides.length > 1 && (
           <button
             type="button"

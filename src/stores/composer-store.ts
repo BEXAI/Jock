@@ -5,16 +5,21 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { applyComposerPatch } from "@/lib/composer/constraints";
 import { ComposerControlStateSchema, DEFAULT_COMPOSER_STATE, type ComposerControlState } from "@/lib/composer/schema";
+import { MAX_ATTACHMENTS, type PromptAttachment } from "@/lib/chat/attachments";
 
 interface ComposerStore {
   composer: ComposerControlState;
   draft: string;
+  attachments: PromptAttachment[];
   railCollapsed: boolean;
   canvasOpen: boolean;
   canvasWidth: number;
   patchComposer: (patch: Partial<ComposerControlState>) => void;
   resetComposer: () => void;
   setDraft: (draft: string) => void;
+  addAttachments: (items: PromptAttachment[]) => void;
+  removeAttachment: (id: string) => void;
+  clearAttachments: () => void;
   toggleRail: () => void;
   setCanvasOpen: (open: boolean) => void;
   setCanvasWidth: (width: number) => void;
@@ -29,12 +34,21 @@ export const useComposerStore = create<ComposerStore>()(
     (set) => ({
       composer: DEFAULT_COMPOSER_STATE,
       draft: "",
+      attachments: [],
       railCollapsed: false,
       canvasOpen: false,
       canvasWidth: CANVAS_MIN_WIDTH,
       patchComposer: (patch) => set((s) => ({ composer: applyComposerPatch(s.composer, patch) })),
       resetComposer: () => set({ composer: DEFAULT_COMPOSER_STATE }),
       setDraft: (draft) => set({ draft }),
+      addAttachments: (items) =>
+        set((s) => {
+          const existingUrls = new Set(s.attachments.map((a) => a.url));
+          const fresh = items.filter((i) => !existingUrls.has(i.url));
+          return { attachments: [...s.attachments, ...fresh].slice(0, MAX_ATTACHMENTS) };
+        }),
+      removeAttachment: (id) => set((s) => ({ attachments: s.attachments.filter((a) => a.id !== id) })),
+      clearAttachments: () => set({ attachments: [] }),
       toggleRail: () => set((s) => ({ railCollapsed: !s.railCollapsed })),
       setCanvasOpen: (canvasOpen) => set({ canvasOpen }),
       setCanvasWidth: (w) => set({ canvasWidth: clampCanvas(w) }),

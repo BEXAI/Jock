@@ -1,6 +1,6 @@
 "use client";
 // Live generation countdown cards, HappyWan video job poller + player, and inline tool error cards.
-import { AlertTriangle, CheckCircle2, Clapperboard, Clock, Download, LoaderCircle, RefreshCw, Sparkles, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clapperboard, Clock, Download, LoaderCircle, RefreshCw, Sparkles, Wand2, XCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import type { GeneratedAsset, VideoJobData } from "@/types/chat";
@@ -200,11 +200,13 @@ function buildVideoAsset(job: VideoJobData, video: CompletedVideo): GeneratedAss
 export function VideoJobCard({
   job,
   onSelectAsset,
+  onIterateAsset,
   onNotify,
   onRetry,
 }: {
   job: VideoJobData;
   onSelectAsset: (asset: GeneratedAsset) => void;
+  onIterateAsset?: (asset: GeneratedAsset) => void;
   onNotify?: (notice: UiToastNotice) => void;
   onRetry?: () => void;
 }) {
@@ -376,6 +378,17 @@ export function VideoJobCard({
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
+            {onIterateAsset && (
+              <button
+                type="button"
+                onClick={() => onIterateAsset(asset)}
+                title="Attach video to prompt to edit or extend"
+                className="flex h-8 items-center gap-1 rounded-lg border border-border px-2.5 text-xs font-medium text-muted hover:bg-surface-2 hover:text-foreground"
+              >
+                <Wand2 className="size-3.5" aria-hidden />
+                Iterate
+              </button>
+            )}
             <a
               href={video.videoUrl}
               download={`${safeName}.mp4`}
