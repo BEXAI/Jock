@@ -59,7 +59,8 @@ export function buildContentSecurityPolicy({ nonce, isDev = false, mediaCdnUrl }
     "img-src": media,
     "media-src": media,
     "font-src": ["'self'", "data:"],
-    "connect-src": ["'self'", ...CONNECT_HOSTS, ...(isDev ? ["ws:"] : [])],
+    // data:/CDN/provider hosts: the Studio export kit fetch()es slide images to zip them.
+    "connect-src": ["'self'", "data:", ...(cdn ? [cdn] : []), ...PROVIDER_MEDIA_HOSTS, ...CONNECT_HOSTS, ...(isDev ? ["ws:"] : [])],
     "frame-src": FRAME_HOSTS,
     "worker-src": ["'self'", "blob:"],
     "object-src": ["'none'"],

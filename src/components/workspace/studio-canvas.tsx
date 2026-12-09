@@ -1,13 +1,15 @@
 "use client";
 // Right-hand Studio Canvas drawer, resizable 460–560 px (spec §4). Shows generated assets or
 // the live frame for the current settings with platform safe zones and one-click download.
-import { Check, Copy, Download, Grid3x3, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Copy, Download, FileArchive, Grid3x3, X } from "lucide-react";
 import { useRef, useState } from "react";
+import { IG_API_MAX_SLIDES, moveSlide, splitForInstagram } from "@/lib/carousel/blueprint";
+import { exportKit } from "@/lib/carousel/zip";
 import { resolveComposer } from "@/lib/composer/constraints";
 import { PLATFORM_SPECS } from "@/lib/composer/options";
 import { cn } from "@/lib/utils";
 import { CANVAS_MAX_WIDTH, CANVAS_MIN_WIDTH, useComposerStore } from "@/stores/composer-store";
-import type { GeneratedAsset } from "@/types/chat";
+import type { GeneratedAsset, GeneratedSlide } from "@/types/chat";
 
 const ASPECT_CSS: Record<string, string> = { "4:5": "4 / 5", "9:16": "9 / 16", "1:1": "1 / 1", "16:9": "16 / 9", "21:9": "21 / 9", "3:4": "3 / 4" };
 
@@ -19,15 +21,51 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
   const [slideIdx, setSlideIdx] = useState(0);
   const [copied, setCopied] = useState(false);
   const drag = useRef<{ x: number; w: number } | null>(null);
+  // Carousel Studio edits (order + copy) live per asset; switching assets starts fresh.
+  const [edits, setEdits] = useState<{ assetId: string; slides: GeneratedSlide[] } | null>(null);
+  const [exporting, setExporting] = useState<string | null>(null);
   const r = resolveComposer(composer);
   const spec = PLATFORM_SPECS[composer.platform];
+  const deckSlides: GeneratedSlide[] = asset ? (edits?.assetId === asset.assetId ? edits.slides : asset.slides) : [];
+  const updateSlides = (fn: (s: GeneratedSlide[]) => GeneratedSlide[]) => asset && setEdits({ assetId: asset.assetId, slides: fn(deckSlides) });
 
   const activeRatio = asset?.aspectRatio && ASPECT_CSS[asset.aspectRatio] ? asset.aspectRatio : r.aspect;
   const vertical = activeRatio === "9:16";
   const igGrid = spec.instagramApi || composer.platform === "ig_carousel_export" || Boolean(asset?.platform.toLowerCase().includes("instagram"));
-  const slides = asset ? asset.slides.length : r.kind === "carousel" ? r.slides : 1;
-  const clampedIdx = asset && asset.slides.length > 0 ? Math.min(slideIdx, asset.slides.length - 1) : 0;
-  const activeSlide = asset?.slides[clampedIdx] ?? null;
+  const slides = asset ? deckSlides.length : r.kind === "carousel" ? r.slides : 1;
+  const clampedIdx = deckSlides.length > 0 ? Math.min(slideIdx, deckSlides.length - 1) : 0;
+  const activeSlide = deckSlides[clampedIdx] ?? null;
+
+  const moveActive = (delta: number) => {
+    const to = clampedIdx + delta;
+    if (to < 0 || to >= deckSlides.length) return;
+    updateSlides((s) => moveSlide(s, clampedIdx, to));
+    setSlideIdx(to);
+  };
+  const editActive = (patch: Partial<GeneratedSlide>) =>
+    updateSlides((s) => s.map((slide, i) => (i === clampedIdx ? { ...slide, ...patch } : slide)));
+
+  /** Mobile Export Kit: numbered images + caption.txt, built in the browser (no server, no AI spend). */
+  const exportZip = async () => {
+    if (!asset) return;
+    setExporting("Packing…");
+    try {
+      const files = await Promise.all(deckSlides.map(async (s) => new Uint8Array(await (await fetch(s.imageUrl)).arrayBuffer())));
+      const copy = deckSlides
+        .map((s, i) => [`Slide ${i + 1}`, s.title, s.body].filter(Boolean).join("\n"))
+        .join("\n\n");
+      const zip = exportKit(files, [captionText, copy].filter(Boolean).join("\n\n---\n\n"), ext);
+      const url = URL.createObjectURL(new Blob([zip as BlobPart], { type: "application/zip" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${baseName}-export-kit.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      setExporting(null);
+    } catch {
+      setExporting("Couldn't pack the slides. Download them one by one instead.");
+    }
+  };
   const captionText = [asset?.caption, asset?.hashtags?.join(" ")].filter(Boolean).join("\n\n");
 
   const copyCaption = async () => {
@@ -42,9 +80,9 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
   };
 
   const ext = activeSlide?.mimeType?.includes("jpeg") ? "jpg" : "png";
-  const downloadName = asset
-    ? `${asset.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || asset.assetId}${asset.slides.length > 1 ? `-slide-${clampedIdx + 1}` : ""}.${ext}`
-    : "jockai-asset.png";
+  const baseName = asset ? asset.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || asset.assetId : "jockai";
+  const downloadName = asset ? `${baseName}${deckSlides.length > 1 ? `-slide-${clampedIdx + 1}` : ""}.${ext}` : "jockai-asset.png";
+  const igParts = igGrid && deckSlides.length > IG_API_MAX_SLIDES && deckSlides.length <= 20 ? splitForInstagram(deckSlides) : null;
 
   return (
     <aside aria-label="Studio Canvas" style={{ width }} className="relative flex h-full shrink-0 flex-col border-l border-border bg-surface">
@@ -130,10 +168,24 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
           )}
         </div>
 
-        {asset && asset.slides.length > 1 ? (
+        {asset && deckSlides.length > 1 ? (
           <ol className="mt-5 flex gap-2 overflow-x-auto pb-2" aria-label="Slides">
-            {asset.slides.map((s, i) => (
-              <li key={s.index} className="shrink-0">
+            {deckSlides.map((s, i) => (
+              <li
+                key={s.index}
+                className="shrink-0"
+                draggable
+                onDragStart={(e) => e.dataTransfer.setData("text/plain", String(i))}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const from = Number(e.dataTransfer.getData("text/plain"));
+                  if (Number.isInteger(from) && from !== i) {
+                    updateSlides((all) => moveSlide(all, from, i));
+                    setSlideIdx(i);
+                  }
+                }}
+              >
                 <button
                   type="button"
                   onClick={() => setSlideIdx(i)}
@@ -168,12 +220,44 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
           )
         )}
 
-        {activeSlide && (activeSlide.title || activeSlide.body) && asset && asset.slides.length > 1 && (
-          <section className="mt-5 rounded-xl border border-border bg-background p-3">
-            <h3 className="text-xs font-semibold tracking-wide text-subtle uppercase">Slide {clampedIdx + 1} copy</h3>
-            {activeSlide.title && <p className="mt-1 text-sm font-medium">{activeSlide.title}</p>}
-            {activeSlide.body && <p className="mt-1 text-xs leading-5 text-muted">{activeSlide.body}</p>}
+        {activeSlide && asset && deckSlides.length > 1 && (
+          <section className="mt-5 rounded-xl border border-border bg-background p-3" aria-label="Carousel Studio">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold tracking-wide text-subtle uppercase">Slide {clampedIdx + 1} copy</h3>
+              <div className="flex items-center gap-1">
+                <button type="button" onClick={() => moveActive(-1)} disabled={clampedIdx === 0} aria-label="Move slide earlier" className="grid size-7 place-items-center rounded-md text-muted hover:bg-surface-2 disabled:opacity-40">
+                  <ArrowLeft className="size-3.5" />
+                </button>
+                <button type="button" onClick={() => moveActive(1)} disabled={clampedIdx === deckSlides.length - 1} aria-label="Move slide later" className="grid size-7 place-items-center rounded-md text-muted hover:bg-surface-2 disabled:opacity-40">
+                  <ArrowRight className="size-3.5" />
+                </button>
+              </div>
+            </div>
+            <label className="mt-2 block text-[11px] text-subtle">
+              Headline
+              <input
+                value={activeSlide.title ?? ""}
+                onChange={(e) => editActive({ title: e.target.value.slice(0, 140) })}
+                className="mt-1 w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm text-foreground focus:border-accent focus:outline-none"
+              />
+            </label>
+            <label className="mt-2 block text-[11px] text-subtle">
+              Body
+              <textarea
+                value={activeSlide.body ?? ""}
+                onChange={(e) => editActive({ body: e.target.value.slice(0, 600) })}
+                rows={3}
+                className="mt-1 w-full resize-none rounded-lg border border-border bg-surface px-2.5 py-1.5 text-xs leading-5 text-foreground focus:border-accent focus:outline-none"
+              />
+            </label>
+            <p className="mt-1.5 text-[11px] text-subtle">Drag thumbnails to reorder. Edits go into the export kit; nothing is regenerated.</p>
           </section>
+        )}
+
+        {igParts && (
+          <p className="mt-3 rounded-lg border border-border bg-background p-2.5 text-[11px] leading-5 text-muted">
+            Instagram&apos;s API publishes up to {IG_API_MAX_SLIDES} slides, so this deck schedules as {igParts.length} posts ({igParts.map((p) => p.length).join(" + ")} slides), or use the export kit to post all {deckSlides.length} from your phone.
+          </p>
         )}
 
         {captionText && (
@@ -203,7 +287,19 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
         </section>
       </div>
 
-      <footer className="border-t border-border p-4">
+      <footer className="space-y-2 border-t border-border p-4">
+        {asset && deckSlides.length > 1 && (
+          <button
+            type="button"
+            onClick={() => void exportZip()}
+            disabled={exporting === "Packing…"}
+            className="flex h-10 w-full items-center justify-center gap-2 rounded-full border border-border text-sm font-medium hover:bg-surface-2 disabled:opacity-50"
+          >
+            <FileArchive className="size-4" aria-hidden />
+            {exporting === "Packing…" ? "Packing…" : `Export kit (${deckSlides.length} slides + caption)`}
+          </button>
+        )}
+        {exporting && exporting !== "Packing…" && <p className="text-center text-[11px] text-danger">{exporting}</p>}
         {activeSlide ? (
           <a
             href={activeSlide.imageUrl}
@@ -211,7 +307,7 @@ export function StudioCanvas({ asset, onClose }: { asset: GeneratedAsset | null;
             className="flex h-10 w-full items-center justify-center gap-2 rounded-full bg-accent text-sm font-medium text-accent-foreground hover:opacity-90"
           >
             <Download className="size-4" aria-hidden />
-            Download {asset && asset.slides.length > 1 ? `Slide ${clampedIdx + 1}` : "Asset"}
+            Download {deckSlides.length > 1 ? `Slide ${clampedIdx + 1}` : "Asset"}
           </a>
         ) : (
           <button type="button" disabled className="h-10 w-full rounded-full bg-accent text-sm font-medium text-accent-foreground disabled:opacity-40">
