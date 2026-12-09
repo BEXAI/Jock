@@ -2,31 +2,37 @@
 // Inline cards for job handles, generated assets, and schedule drafts.
 import { Clapperboard, Download, GalleryHorizontal, Image as ImageIcon, CalendarRange, LoaderCircle, Sparkles } from "lucide-react";
 import type { GeneratedAsset, JockaiDataParts } from "@/types/chat";
+import { JobProgress } from "./job-progress";
 
 const ICONS = { image: ImageIcon, carousel: GalleryHorizontal, video: Clapperboard, campaign: CalendarRange } as const;
 
 export function JobCard({ data, onOpen }: { data: JockaiDataParts["job-handle"]; onOpen: () => void }) {
   const Icon = ICONS[data.assetType];
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="flex w-full max-w-md items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left hover:bg-surface-2"
-    >
-      <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-2">
-        <Icon className="size-5 text-muted" aria-hidden />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2 text-sm font-medium capitalize">
-          {data.assetType} job
-          <LoaderCircle className="size-3.5 animate-spin text-subtle motion-reduce:animate-none" aria-hidden />
+    <div className="w-full max-w-md">
+      <button
+        type="button"
+        onClick={onOpen}
+        className="flex w-full items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left hover:bg-surface-2"
+      >
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-2">
+          <Icon className="size-5 text-muted" aria-hidden />
         </span>
-        <span className="block truncate text-xs text-subtle">
-          ~{data.estimatedCredits} cr estimated · {data.reservedCredits} cr held · {data.jobId}
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 text-sm font-medium capitalize">
+            {data.assetType} job
+            <LoaderCircle className="size-3.5 animate-spin text-subtle motion-reduce:animate-none" aria-hidden />
+          </span>
+          <span className="block truncate text-xs text-subtle">
+            ~{data.estimatedCredits} cr estimated · {data.reservedCredits} cr held · {data.jobId}
+          </span>
         </span>
-      </span>
-      <span className="text-xs text-accent">Open in Studio</span>
-    </button>
+        <span className="text-xs text-accent">Open in Studio</span>
+      </button>
+      {data.runId && data.publicAccessToken ? (
+        <JobProgress runId={data.runId} accessToken={data.publicAccessToken} />
+      ) : null}
+    </div>
   );
 }
 
