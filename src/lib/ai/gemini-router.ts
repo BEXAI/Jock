@@ -11,12 +11,12 @@ interface CircuitEntry {
 
 const circuits = new Map<string, CircuitEntry>();
 
-// Spec-pinned frontier models only (spec §1, §4): Gemini 4 for chat, Nano Banana 3 for images.
-// No legacy fallbacks: older IDs were 404ing or "no longer available to new users" (2026-12-08),
-// and silently answering with a weaker model hides outages. Neon needs a paid-tier key.
-const FAST_CHAT_MODELS = ["gemini-4-hydrogen", "gemini-4-neon"] as const;
+// Gemini 4 first (spec §1, §4). gemini-3.5-flash-lite is the free-tier safety net: on a free key
+// Hydrogen often answers "high demand" and Neon is paid-only (limit 0), which left chat with no
+// working model (2026-12-09). Neon leads Max Studio and returns to the fast list once billing is on.
+const FAST_CHAT_MODELS = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"] as const;
 
-const STUDIO_CHAT_MODELS = ["gemini-4-neon", "gemini-4-hydrogen"] as const;
+const STUDIO_CHAT_MODELS = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"] as const;
 
 const IMAGE_MODELS = ["gemini-nano-banana-3"] as const;
 

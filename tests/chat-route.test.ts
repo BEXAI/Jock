@@ -33,12 +33,12 @@ afterEach(() => {
 });
 
 describe("Gemini fast inference router", () => {
-  it("routes only to spec-pinned Gemini 4 chat models and demotes circuit-broken ones", () => {
-    expect(selectChatModels("fast")).toEqual(["gemini-4-hydrogen", "gemini-4-neon"]);
-    expect(selectChatModels("studio")).toEqual(["gemini-4-neon", "gemini-4-hydrogen"]);
+  it("routes to Gemini 4 first with a free-tier fallback and demotes circuit-broken models", () => {
+    expect(selectChatModels("fast")).toEqual(["gemini-4-hydrogen", "gemini-3.5-flash-lite"]);
+    expect(selectChatModels("studio")).toEqual(["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]);
 
     recordModelFailure("gemini-4-hydrogen", new Error("503 Service Unavailable: high demand"));
-    expect(selectChatModels("fast")[0]).toBe("gemini-4-neon");
+    expect(selectChatModels("fast")[0]).toBe("gemini-3.5-flash-lite");
     expect(getCircuitSnapshot()["gemini-4-hydrogen"]).toBeDefined();
   });
 
@@ -105,7 +105,7 @@ describe("/api/chat (direct server-key mode & live failover)", () => {
     expect(bodyText).toContain("Hey! What are we creating today?");
     expect(bodyText).not.toContain("An error occurred.");
     expect(calledUrls.some((u) => u.includes("gemini-4-hydrogen:"))).toBe(true);
-    expect(calledUrls.some((u) => u.includes("gemini-4-neon:"))).toBe(true);
+    expect(calledUrls.some((u) => u.includes("gemini-3.5-flash-lite:"))).toBe(true);
   });
 
   it("rejects blocking composer constraints (Meta Error 36003) with 422", async () => {
