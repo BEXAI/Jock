@@ -54,15 +54,17 @@ Versions are the ones currently installed (`package-lock.json`).
 - **Database clients** (`src/lib/db/client.ts`).
   - `getPool()` / `getDb()`: a node-postgres pool with Drizzle, used for transactions and row locks.
   - `getHttpDb()`: Neon's HTTP driver when `DATABASE_URL` points at `neon.tech`, otherwise the same pool.
-- **Auth configuration** (`src/lib/auth.ts`). Better Auth with email/password, optional Google sign-in, the Organization plugin, database-backed rate limiting and httpOnly `sameSite=lax` cookies. The `/api/auth` route handler is not mounted yet.
+- **Auth configuration** (`src/lib/auth.ts`). Better Auth with email/password, optional Google sign-in, the Organization plugin, database-backed rate limiting and httpOnly `sameSite=lax` cookies. Mounted at `/api/auth`.
 - **Micro-credit ledger** (`src/lib/billing/ledger.ts`): grant, reserve, settle and release, with concurrency and fault-injection tests in `tests/`.
-- **OAuth token vault** (`src/lib/crypto/vault.ts`): AES-256-GCM `encryptToken` / `decryptToken`. No tests yet.
-- **fal.ai webhook verifier** (`src/lib/webhooks/verify-fal.ts`): Ed25519 JWKS `verifyFalWebhook`. No tests yet, and the webhook route is not built.
+- **OAuth token vault** (`src/lib/crypto/vault.ts`): AES-256-GCM `encryptToken` / `decryptToken`.
+- **fal.ai webhook verifier** (`src/lib/webhooks/verify-fal.ts`): Ed25519 JWKS `verifyFalWebhook`. The webhook route is not built yet.
+
+- **Security headers** (`src/proxy.ts`, `src/lib/security/headers.ts`): a fresh 128-bit nonce per page request, `script-src 'self' 'nonce-…' 'strict-dynamic'` with no `'unsafe-inline'`, plus HSTS, nosniff, `frame-ancestors 'none'`. Pages render per request so Next.js can stamp the nonce (`cacheComponents` is off: Partial Prerendering can't carry nonces).
+- **Data access layer** (`src/lib/dal/`, `server-only`): `getViewer`, `requireViewer`, `requireWorkspace` (membership + role), typed 401/403/503 errors and `dalErrorResponse`.
+- **Cloudflare R2** (`src/lib/storage/r2.ts`): tenant-scoped keys, `putMedia`, presigned upload/download, `mirrorToR2` for expiring provider URLs. Off until the `R2_*` variables are set.
+- **Auth route** (`/api/auth/*`): Better Auth loads per request; 503 until `DATABASE_URL` and `BETTER_AUTH_SECRET` are set.
 
 **Not built yet:**
-- `proxy.ts` (CSP nonce and security headers).
-- The `server-only` data access layer (`src/lib/dal/`).
-- Cloudflare R2 storage.
 - The chat landing page. `npm run dev` still serves the create-next-app placeholder.
 - Media provider adapters, Trigger.dev tasks, the carousel engine, the calendar, social publishers, Stripe and moderation.
 
@@ -164,8 +166,8 @@ The `REFUND` and `EXPIRE` entry types exist in the schema but have no functions 
 
 ## Security notes
 
-- **`proxy.ts` (planned)** will set per-request CSP nonces and security headers. It is a routing and header layer, never the authentication boundary.
-- **Data access layer (planned, `src/lib/dal/`, `server-only`).** Authorization will be enforced here on every Server Action, Route Handler and Server Component query.
+- **`src/proxy.ts`** sets per-request CSP nonces and security headers. It is a header layer, never the authentication boundary.
+- **Data access layer (`src/lib/dal/`, `server-only`).** Authorization is enforced here on every Server Action, Route Handler and Server Component query.
 - **Sessions.** Better Auth uses httpOnly, `sameSite=lax` cookies, marked secure in production. Rate limits are stored in Postgres (`rate_limit`), so they hold across serverless instances.
 - **Social OAuth tokens** are encrypted with AES-256-GCM, a random 12-byte IV and a versioned envelope `v1:<iv>:<tag>:<ciphertext>` (base64url). They are meant to be decrypted only in worker memory, never logged and never sent to clients.
 - **fal.ai webhooks are signed with Ed25519, not HMAC.** `verifyFalWebhook` hashes the raw body (SHA-256) and rejects timestamps more than 300 s off. It verifies the signature over `requestId\nuserId\ntimestamp\nsha256(body)` against fal's JWKS (`https://rest.fal.ai/.well-known/jwks.json`, cached for 24 h).
@@ -174,7 +176,7 @@ The `REFUND` and `EXPIRE` entry types exist in the schema but have no functions 
 
 | Phase | Scope | Status |
 | --- | --- | --- |
-| 1. Foundation | Schema, Better Auth, DAL, `proxy.ts` CSP, token vault, R2 storage | Partial: schema, migrations, auth config, DB clients and vault done. DAL, `proxy.ts`, R2 and the auth route remain. |
+| 1. Foundation | Schema, Better Auth, DAL, `proxy.ts` CSP, token vault, R2 storage | Done: schema, migrations, auth config and `/api/auth` route, DB clients, DAL (`src/lib/dal`), `src/proxy.ts` nonce CSP + security headers, token vault, R2 module (`src/lib/storage/r2.ts`), tested in `tests/foundation.test.ts`. R2 and auth stay off until their env vars are set. |
 | 2. Chat workspace | Chat landing page, six composer dropdowns with a live credit estimate, `/api/chat` streaming, thread persistence | Not started |
 | 3. Media adapters | Image and video provider adapters with request validation, fal.ai webhook route | Webhook verifier written (untested). Adapters not started. |
 | 4. Durable wrappers | Trigger.dev generate/critique/refine loops, realtime progress, FFmpeg/Sharp transcoding | Not started |
