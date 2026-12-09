@@ -5,8 +5,9 @@ export const ACCEPTED_VIDEO_TYPES = ["video/mp4", "video/quicktime", "video/webm
 export const ACCEPTED_MEDIA_ACCEPT = [...ACCEPTED_IMAGE_TYPES, ...ACCEPTED_VIDEO_TYPES].join(",");
 
 export const MAX_ATTACHMENTS = 6;
-export const MAX_RAW_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB raw input (compressed client-side before send)
-export const MAX_INLINE_VIDEO_BYTES = 5 * 1024 * 1024; // 5 MB inline until presigned R2 uploads land
+export const MAX_RAW_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB raw input (compressed or uploaded to R2)
+export const MAX_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB when R2 presigned upload is active
+export const MAX_INLINE_VIDEO_BYTES = 5 * 1024 * 1024; // 5 MB inline fallback when R2 is not configured
 const IMAGE_COMPRESS_TARGET_BYTES = 700 * 1024;
 const IMAGE_MAX_EDGE_PX = 1600;
 
@@ -89,6 +90,29 @@ async function compressImageIfNeeded(file: File): Promise<{ url: string; mediaTy
   }
 }
 
+async function tryPresignedR2Upload(file: File): Promise<string | null> {
+  if (typeof fetch === "undefined") return null;
+  try {
+    const res = await fetch("/api/uploads/presign", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ fileName: file.name, contentType: file.type, sizeBytes: file.size }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { configured?: boolean; uploadUrl?: string; publicUrl?: string };
+    if (!data.configured || !data.uploadUrl || !data.publicUrl) return null;
+
+    const put = await fetch(data.uploadUrl, {
+      method: "PUT",
+      headers: { "content-type": file.type },
+      body: file,
+    });
+    return put.ok ? data.publicUrl : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function prepareFileAttachment(file: File): Promise<{ attachment?: PromptAttachment; error?: string }> {
   const kind = isAcceptedMediaType(file.type);
   if (!kind) {
@@ -101,13 +125,28 @@ export async function prepareFileAttachment(file: File): Promise<{ attachment?: 
     return { error: `"${file.name}" is too large (${formatBytes(file.size)}). Images must be under 15 MB.` };
   }
 
-  if (kind === "video" && file.size > MAX_INLINE_VIDEO_BYTES) {
-    return {
-      error: `"${file.name}" is ${formatBytes(file.size)}. Direct video attachments are capped at 5 MB until R2 uploads are enabled.`,
-    };
+  if (kind === "video" && file.size > MAX_VIDEO_UPLOAD_BYTES) {
+    return { error: `"${file.name}" is too large (${formatBytes(file.size)}). Videos must be under 100 MB.` };
   }
 
   const id = `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+
+  // Prefer direct presigned R2 upload for videos and large images so /api/chat payloads stay tiny.
+  if (kind === "video" || file.size > IMAGE_COMPRESS_TARGET_BYTES) {
+    const r2Url = await tryPresignedR2Upload(file);
+    if (r2Url) {
+      return {
+        attachment: { id, kind, name: file.name, mediaType: file.type, url: r2Url, sizeBytes: file.size, source: "upload" },
+      };
+    }
+  }
+
+  if (kind === "video" && file.size > MAX_INLINE_VIDEO_BYTES) {
+    return {
+      error: `"${file.name}" is ${formatBytes(file.size)}. Videos over 5 MB require Cloudflare R2 storage to be configured.`,
+    };
+  }
+
   if (kind === "image") {
     const { url, mediaType, sizeBytes } = await compressImageIfNeeded(file);
     return {

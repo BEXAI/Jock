@@ -9,6 +9,7 @@ import {
 } from "ai";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { buildTurnAssetRegistry } from "@/lib/ai/attachments-server";
 import {
   createGeminiProvider,
   extractGeminiError,
@@ -17,8 +18,9 @@ import {
   recordModelSuccess,
   selectChatModels,
 } from "@/lib/ai/gemini-router";
-import { generateImageWithGemini } from "@/lib/ai/generate-image";
-import { HAPPYWAN_ASPECT_RATIOS, submitHappyWan } from "@/lib/ai/providers/happywan";
+import { generateImageWithGemini, type ImageReferenceInput } from "@/lib/ai/generate-image";
+import { ensureHttpsAssetUrl } from "@/lib/ai/media-host";
+import { HAPPYWAN_ASPECT_RATIOS, submitHappyWan, type HappyWanRequestInput } from "@/lib/ai/providers/happywan";
 import { getServerApiKeys, isAuthRequired } from "@/lib/ai/server-keys";
 import { compactMessagesForRequest, MAX_CHAT_BODY_BYTES, MAX_CHAT_MESSAGES } from "@/lib/chat/payload";
 import { clientIp, createRateLimiter } from "@/lib/http/rate-limit";
@@ -45,7 +47,7 @@ const ChatBodySchema = z.object({
   composer: ComposerControlStateSchema.optional(),
 });
 
-function buildInstructions(composer: ComposerControlState): string {
+function buildInstructions(composer: ComposerControlState, assetManifest: string | null): string {
   const resolved = resolveComposer(composer);
   const spec = PLATFORM_SPECS[composer.platform];
   const hookLabel = HOOK_LABELS[composer.hook];
@@ -55,7 +57,7 @@ function buildInstructions(composer: ComposerControlState): string {
   return [
     "You are Jockai, a chat-first autonomous social media creative director and content producer.",
     "Respond fast, concisely, and helpfully. For casual greetings or questions, reply directly in text without calling tools.",
-    "When the user asks to create social content, deliver concrete, publish-ready creative work.",
+    "When the user asks to create or modify social content, deliver concrete, publish-ready creative work.",
     "",
     "Current composer settings selected by the creator:",
     `- Platform & Format: ${spec.label} (${composer.platform}), asset kind: ${resolved.kind}`,
@@ -68,12 +70,19 @@ function buildInstructions(composer: ComposerControlState): string {
     `- AI Disclosure: ${composer.aiDisclosure ? "ON" : "OFF"}`,
     `- Polish Mode: ${polishLabel}`,
     `- Publish Action: ${publishLabel}`,
+    assetManifest ? `\n${assetManifest}` : null,
     "",
     "Tool usage rules:",
-    "- Only call media generation tools when the user asks to generate/create a visual, post graphic, carousel, video, Reel, TikTok, or Short.",
-    "- When the user asks for a VIDEO, clip, Reel, TikTok video, or YouTube Short, ALWAYS call `generate_social_video` (powered by Alibaba HappyWan with native synchronized audio). Do NOT call `generate_social_image` when they asked for a video.",
+    "- Only call media generation tools when the user asks to generate, edit, animate, or iterate on a visual, post graphic, carousel, video, Reel, TikTok, or Short.",
+    "- When editing or iterating on an attached image (e.g. Image1), pass `referenceIds: [\"Image1\"]` to `generate_social_image` and describe the exact changes to make while preserving subject identity.",
+    "- When the user asks for a VIDEO, clip, Reel, TikTok video, or YouTube Short, ALWAYS call `generate_social_video` (powered by Alibaba HappyWan with native synchronized audio):",
+    "  * Animating an attached image -> mode=\"image_to_video\" with firstFrameRefId=\"Image1\" (optionally lastFrameRefId=\"Image2\").",
+    "  * Locking multiple attached reference images -> mode=\"reference_to_video\" with referenceImageIds=[\"Image1\", \"Image2\"].",
+    "  * Modifying an attached video -> mode=\"edit\" with sourceVideoRefId=\"Video1\".",
+    "  * Continuing/extending an attached video -> mode=\"extend\" with sourceVideoRefId=\"Video1\".",
+    "  * Pure text prompt -> mode=\"text_to_video\".",
     "- For a single still image, graphic, poster, or thumbnail, call `generate_social_image`.",
-    "- For a carousel or multi-slide deck, call `generate_carousel_slides` (2 to 6 visual slides for fast response; include full copy for all slides in your reply).",
+    "- For a carousel or multi-slide deck, call `generate_carousel_slides` (2 to 6 visual slides for fast response; pass `referenceIds` if matching an attached visual style or subject).",
     "- For scheduling requests with a date/time, also call `create_schedule_draft`.",
     "- Keep your final chat response crisp: hook, caption, hashtags, and next tweak ideas.",
   ]
@@ -97,7 +106,13 @@ function isSubstantiveChunk(chunk: InferUIMessageChunk<JockaiUIMessage>): boolea
 
 async function generateSlidesInBatches(
   slides: Array<{ title: string; body: string; imagePrompt: string }>,
-  opts: { aspectRatio: string; imageSize: "1K" | "2K" | "4K" | "8K"; transparent: boolean; apiKey: string },
+  opts: {
+    aspectRatio: string;
+    imageSize: "1K" | "2K" | "4K" | "8K";
+    transparent: boolean;
+    apiKey: string;
+    referenceImages?: ImageReferenceInput[];
+  },
 ): Promise<{ slides: GeneratedSlide[]; modelUsed: string }> {
   const results: GeneratedSlide[] = [];
   let modelUsed = "gemini";
@@ -113,6 +128,7 @@ async function generateSlidesInBatches(
           imageSize: opts.imageSize,
           transparent: opts.transparent,
           apiKey: opts.apiKey,
+          referenceImages: opts.referenceImages,
         });
         modelUsed = img.modelUsed;
         return {
@@ -214,8 +230,9 @@ export async function POST(req: Request) {
   const resolved = resolveComposer(composer);
   const spec = PLATFORM_SPECS[composer.platform];
   const messages = compactMessagesForRequest(parsed.data.messages as unknown as JockaiUIMessage[]);
+  const registry = buildTurnAssetRegistry(messages);
   const modelMessages = await convertToModelMessages(messages);
-  const instructions = buildInstructions(composer);
+  const instructions = buildInstructions(composer, registry.formatPromptManifest());
   const tier = composer.polish === "max_studio" ? "studio" : "fast";
 
   const stream = createUIMessageStream<JockaiUIMessage>({
@@ -226,12 +243,16 @@ export async function POST(req: Request) {
       const tools = {
         generate_social_image: tool({
           description:
-            "Generate a high-impact social media image or video keyframe matching the creator's selected aspect ratio and style.",
+            "Generate a new social media image OR edit/modify attached reference image(s) using Nano Banana 3.",
           inputSchema: z.object({
             title: z.string().describe("Short display title for this asset"),
             prompt: z
               .string()
-              .describe("Detailed visual art direction prompt including subject, lighting, composition, and safe-zone clearance"),
+              .describe("Detailed visual art direction or modification prompt including subject, lighting, composition, and safe-zone clearance"),
+            referenceIds: z
+              .array(z.string())
+              .optional()
+              .describe("Ref IDs of attached/prior images to edit or condition on (e.g. [\"Image1\"])."),
             aspectRatio: z
               .string()
               .optional()
@@ -240,14 +261,22 @@ export async function POST(req: Request) {
             caption: z.string().optional().describe("Publish-ready social caption"),
             hashtags: z.array(z.string()).optional().describe("Relevant hashtags"),
           }),
-          execute: async ({ title, prompt, aspectRatio, kind, caption, hashtags }) => {
+          execute: async ({ title, prompt, referenceIds, aspectRatio, kind, caption, hashtags }) => {
             const ratio = aspectRatio && aspectRatio !== "auto" ? aspectRatio : resolved.aspect;
+            const explicitRefs = registry.resolveImages(referenceIds);
+            // If the user explicitly attached images on this turn, ground on them automatically even if referenceIds was omitted.
+            const chosenRefs = explicitRefs.length > 0 ? explicitRefs : registry.activeTurnImages;
+            const referenceImages: ImageReferenceInput[] | undefined = chosenRefs.length
+              ? chosenRefs.map((r) => ({ url: r.url, mimeType: r.mimeType, filename: r.filename }))
+              : undefined;
+
             const img = await generateImageWithGemini({
               prompt: prompt.slice(0, 4000),
               aspectRatio: ratio,
               imageSize: composer.imageResolution,
               transparent: composer.model === "nb3_cutout",
               apiKey,
+              referenceImages,
             });
             const assetId = `ast_${randomUUID().slice(0, 8)}`;
             writer.write({
@@ -270,7 +299,11 @@ export async function POST(req: Request) {
               assetId,
               modelUsed: img.modelUsed,
               aspectRatio: ratio,
-              note: "Asset rendered and sent to Studio Canvas.",
+              usedReferences: chosenRefs.map((r) => r.refId),
+              note:
+                chosenRefs.length > 0
+                  ? `Edited image using ${chosenRefs.map((r) => r.refId).join(", ")} and sent to Studio Canvas.`
+                  : "Asset rendered and sent to Studio Canvas.",
             };
           },
         }),
@@ -281,6 +314,10 @@ export async function POST(req: Request) {
             title: z.string().describe("Carousel title"),
             caption: z.string().optional().describe("Post caption"),
             hashtags: z.array(z.string()).optional().describe("Relevant hashtags"),
+            referenceIds: z
+              .array(z.string())
+              .optional()
+              .describe("Optional ref IDs of attached images (e.g. [\"Image1\"]) to keep subject/style consistent across slides."),
             slides: z
               .array(
                 z.object({
@@ -291,17 +328,24 @@ export async function POST(req: Request) {
               )
               .describe("Slides to render (between 2 and 6 slides for fast interactive generation)"),
           }),
-          execute: async ({ title, caption, hashtags, slides }) => {
+          execute: async ({ title, caption, hashtags, referenceIds, slides }) => {
             const clampedSlides = slides.slice(0, 6);
             if (clampedSlides.length === 0) {
               return { ok: false, error: "At least one slide is required." };
             }
+            const explicitRefs = registry.resolveImages(referenceIds);
+            const chosenRefs = explicitRefs.length > 0 ? explicitRefs : registry.activeTurnImages;
+            const referenceImages: ImageReferenceInput[] | undefined = chosenRefs.length
+              ? chosenRefs.map((r) => ({ url: r.url, mimeType: r.mimeType, filename: r.filename }))
+              : undefined;
+
             const ratio = resolved.aspect;
             const { slides: rendered, modelUsed } = await generateSlidesInBatches(clampedSlides, {
               aspectRatio: ratio,
               imageSize: composer.imageResolution === "8K" ? "2K" : composer.imageResolution,
               transparent: false,
               apiKey,
+              referenceImages,
             });
             const assetId = `car_${randomUUID().slice(0, 8)}`;
             writer.write({
@@ -325,6 +369,7 @@ export async function POST(req: Request) {
               slideCount: rendered.length,
               modelUsed,
               aspectRatio: ratio,
+              usedReferences: chosenRefs.map((r) => r.refId),
               note: "Carousel deck rendered and sent to Studio Canvas.",
             };
           },
@@ -332,7 +377,7 @@ export async function POST(req: Request) {
 
         generate_social_video: tool({
           description:
-            "Generate a real video with synchronized audio using Alibaba HappyWan on fal.ai. Use this whenever the user asks for a video, Reel, TikTok video, or YouTube Short.",
+            "Generate, animate, edit, or extend a real video with synchronized audio using Alibaba HappyWan on fal.ai. Supports text_to_video, image_to_video (from Image1), reference_to_video (from Image1..N), edit (from Video1), and extend (from Video1).",
           inputSchema: z.object({
             title: z.string().describe("Short display title for this video"),
             prompt: z
@@ -340,6 +385,14 @@ export async function POST(req: Request) {
               .describe(
                 "Detailed cinematic video prompt including subject, motion, camera movement, lighting, dialogue/voiceover, ambient audio, and SFX cues",
               ),
+            mode: z
+              .enum(["text_to_video", "image_to_video", "reference_to_video", "edit", "extend"])
+              .optional()
+              .describe("HappyWan mode. Auto-inferred from attached images/videos if omitted."),
+            firstFrameRefId: z.string().optional().describe("Image refId (e.g. \"Image1\") for image_to_video start frame."),
+            lastFrameRefId: z.string().optional().describe("Optional Image refId (e.g. \"Image2\") for image_to_video end frame."),
+            referenceImageIds: z.array(z.string()).optional().describe("Image refIds (e.g. [\"Image1\", \"Image2\"]) for reference_to_video."),
+            sourceVideoRefId: z.string().optional().describe("Video refId (e.g. \"Video1\") for edit or extend mode."),
             aspectRatio: z
               .string()
               .optional()
@@ -351,12 +404,47 @@ export async function POST(req: Request) {
             caption: z.string().optional().describe("Publish-ready social caption"),
             hashtags: z.array(z.string()).optional().describe("Relevant hashtags"),
           }),
-          execute: async ({ title, prompt, aspectRatio, durationSec, caption, hashtags }) => {
+          execute: async ({
+            title,
+            prompt,
+            mode,
+            firstFrameRefId,
+            lastFrameRefId,
+            referenceImageIds,
+            sourceVideoRefId,
+            aspectRatio,
+            durationSec,
+            caption,
+            hashtags,
+          }) => {
             if (!keys.falKey) {
               return {
                 ok: false,
                 error: "HappyWan video generation requires FAL_KEY on the server.",
               };
+            }
+
+            const sourceVideo = registry.resolveVideo(sourceVideoRefId);
+            const firstFrame = firstFrameRefId ? registry.get(firstFrameRefId) : undefined;
+            const lastFrame = lastFrameRefId ? registry.get(lastFrameRefId) : undefined;
+            const explicitRefImages = registry.resolveImages(referenceImageIds);
+
+            // Auto-infer HappyWan taskType from explicit refs or active-turn attachments.
+            let taskType: "text_to_video" | "image_to_video" | "reference_to_video" | "edit" | "extend";
+            if (mode) {
+              taskType = mode;
+            } else if (sourceVideo) {
+              taskType = /\b(extend|continue|longer|add \d+s)\b/i.test(prompt) ? "extend" : "edit";
+            } else if (firstFrame || lastFrame) {
+              taskType = "image_to_video";
+            } else if (explicitRefImages.length > 0) {
+              taskType = "reference_to_video";
+            } else if (registry.activeTurnImages.length === 1) {
+              taskType = "image_to_video";
+            } else if (registry.activeTurnImages.length > 1) {
+              taskType = "reference_to_video";
+            } else {
+              taskType = "text_to_video";
             }
 
             const allowedRatios = new Set<string>(HAPPYWAN_ASPECT_RATIOS);
@@ -389,19 +477,89 @@ export async function POST(req: Request) {
               composer.model === "happywan_prime" || composer.polish === "max_studio" ? "prime" : "standard";
 
             try {
-              const handle = await submitHappyWan({
-                tier,
-                taskType: "text_to_video",
-                prompt: prompt.slice(0, 20_000),
-                resolution: falResolution,
-                aspectRatio: safeAspect,
-                duration: safeDuration,
-                audio: true,
-              });
+              const hostOpts = { falApiKey: keys.falKey };
+              let hwInput: HappyWanRequestInput;
+              const usedRefIds: string[] = [];
 
-              const baseEst = safeDuration <= 5 ? 65 : safeDuration <= 10 ? 95 : 135;
+              if (taskType === "edit" || taskType === "extend") {
+                const targetVideo = sourceVideo ?? registry.videos[0];
+                if (!targetVideo) {
+                  return { ok: false, error: `HappyWan ${taskType} mode requires an attached or prior video.` };
+                }
+                const videoUrl = await ensureHttpsAssetUrl(targetVideo, hostOpts);
+                usedRefIds.push(targetVideo.refId);
+                const refImages = explicitRefImages.length > 0 ? explicitRefImages : [];
+                const refImageUrls = refImages.length
+                  ? await Promise.all(refImages.map((img) => ensureHttpsAssetUrl(img, hostOpts)))
+                  : undefined;
+                usedRefIds.push(...refImages.map((img) => img.refId));
+                hwInput = {
+                  tier,
+                  taskType,
+                  prompt: prompt.slice(0, 20_000),
+                  resolution: falResolution,
+                  aspectRatio: "adaptive",
+                  duration: taskType === "edit" ? -1 : safeDuration,
+                  audio: true,
+                  referenceVideoUrls: [videoUrl],
+                  ...(refImageUrls?.length ? { referenceImageUrls: refImageUrls } : {}),
+                };
+              } else if (taskType === "image_to_video") {
+                const startAsset = firstFrame?.kind === "image" ? firstFrame : registry.activeTurnImages[0] ?? registry.images[0];
+                const endAsset = lastFrame?.kind === "image" ? lastFrame : undefined;
+                if (!startAsset && !endAsset) {
+                  return { ok: false, error: "HappyWan image_to_video requires an attached image." };
+                }
+                const firstFrameUrl = startAsset ? await ensureHttpsAssetUrl(startAsset, hostOpts) : undefined;
+                const lastFrameUrl = endAsset ? await ensureHttpsAssetUrl(endAsset, hostOpts) : undefined;
+                if (startAsset) usedRefIds.push(startAsset.refId);
+                if (endAsset) usedRefIds.push(endAsset.refId);
+                hwInput = {
+                  tier,
+                  taskType: "image_to_video",
+                  prompt: prompt.slice(0, 20_000),
+                  resolution: falResolution,
+                  aspectRatio: safeAspect,
+                  duration: safeDuration,
+                  audio: true,
+                  ...(firstFrameUrl ? { firstFrameUrl } : {}),
+                  ...(lastFrameUrl ? { lastFrameUrl } : {}),
+                };
+              } else if (taskType === "reference_to_video") {
+                const refs = explicitRefImages.length > 0 ? explicitRefImages : registry.activeTurnImages;
+                if (refs.length === 0) {
+                  return { ok: false, error: "HappyWan reference_to_video requires at least one attached image." };
+                }
+                const referenceImageUrls = await Promise.all(refs.slice(0, 14).map((r) => ensureHttpsAssetUrl(r, hostOpts)));
+                usedRefIds.push(...refs.slice(0, 14).map((r) => r.refId));
+                hwInput = {
+                  tier,
+                  taskType: "reference_to_video",
+                  prompt: prompt.slice(0, 20_000),
+                  resolution: falResolution,
+                  aspectRatio: safeAspect,
+                  duration: safeDuration,
+                  audio: true,
+                  referenceImageUrls,
+                };
+              } else {
+                hwInput = {
+                  tier,
+                  taskType: "text_to_video",
+                  prompt: prompt.slice(0, 20_000),
+                  resolution: falResolution,
+                  aspectRatio: safeAspect,
+                  duration: safeDuration,
+                  audio: true,
+                };
+              }
+
+              const handle = await submitHappyWan(hwInput);
+
+              // Realistic fal.ai HappyWan ETAs: Standard 720p ~3–4 min; Prime ~2–2.5 min.
+              const baseEst = safeDuration <= 5 ? 180 : safeDuration <= 10 ? 225 : 270;
               const estimatedSeconds = Math.round(
-                baseEst * (tier === "prime" ? 0.75 : 1) * (falResolution === "720p" ? 1.15 : 0.9),
+                baseEst * (tier === "prime" ? 0.68 : 1) * (falResolution === "720p" ? 1.1 : 0.85),
               );
               const jobId = `vid_${randomUUID().slice(0, 8)}`;
 
@@ -414,7 +572,7 @@ export async function POST(req: Request) {
                   title: title.slice(0, 120),
                   prompt: prompt.slice(0, 2000),
                   platform: spec.label,
-                  aspectRatio: safeAspect,
+                  aspectRatio: taskType === "edit" || taskType === "extend" ? safeAspect : safeAspect,
                   resolution: falResolution,
                   durationSec: safeDuration,
                   tier,
@@ -430,10 +588,12 @@ export async function POST(req: Request) {
                 jobId,
                 requestId: handle.requestId,
                 endpoint: handle.endpoint,
+                mode: taskType,
+                usedReferences: usedRefIds,
                 resolution: falResolution,
                 durationSec: safeDuration,
                 estimatedSeconds,
-                note: "HappyWan video job queued on fal.ai. A live countdown and video player are now running in the chat.",
+                note: `HappyWan ${taskType} job queued on fal.ai. A live countdown, fal.ai heartbeat, and video player are now running in the chat.`,
               };
             } catch (err) {
               return {

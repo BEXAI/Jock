@@ -215,6 +215,8 @@ export function VideoJobCard({
     cached ? "COMPLETED" : "IN_QUEUE",
   );
   const [queuePosition, setQueuePosition] = useState<number | null>(null);
+  const [falLogs, setFalLogs] = useState<string[]>([]);
+  const [lastCheckedMs, setLastCheckedMs] = useState<number | null>(null);
   const [video, setVideo] = useState<CompletedVideo | null>(cached);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [canceling, setCanceling] = useState(false);
@@ -258,11 +260,17 @@ export function VideoJobCard({
         const data = (await res.json()) as {
           status?: "IN_QUEUE" | "IN_PROGRESS" | "COMPLETED" | "FAILED";
           queuePosition?: number | null;
+          logs?: string[];
+          checkedAtIso?: string;
           video?: CompletedVideo;
           error?: string;
           retryable?: boolean;
         };
         if (!active) return;
+        setLastCheckedMs(Date.now());
+        if (Array.isArray(data.logs) && data.logs.length > 0) {
+          setFalLogs(data.logs);
+        }
 
         if (!res.ok || data.status === "FAILED") {
           const msg = data.error || `HappyWan video job failed (HTTP ${res.status}).`;
@@ -494,6 +502,20 @@ export function VideoJobCard({
         >
           {canceling ? "Canceling…" : "Cancel"}
         </button>
+      </div>
+
+      <div className="mt-2 flex items-center justify-between gap-2 border-t border-border/50 pt-2 text-[10px] text-subtle">
+        <span className="flex min-w-0 items-center gap-1.5 truncate">
+          <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden />
+          <span className="truncate">
+            {falLogs.length > 0
+              ? falLogs[falLogs.length - 1]
+              : lastCheckedMs
+                ? `Live fal.ai heartbeat · ${job.endpoint.split("/").pop()} · id ${job.requestId.slice(0, 8)}`
+                : `Connecting to fal.ai · id ${job.requestId.slice(0, 8)}`}
+          </span>
+        </span>
+        {lastCheckedMs && <span className="shrink-0 tabular-nums">polling every 4s</span>}
       </div>
     </div>
   );

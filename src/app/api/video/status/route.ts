@@ -41,17 +41,23 @@ export async function POST(req: Request) {
   }
 
   try {
-    const status = await getHappyWanStatus(handle);
+    const status = await getHappyWanStatus(handle, { logs: true });
+    const checkedAtIso = new Date().toISOString();
     if (status.status !== "COMPLETED") {
       return Response.json(
-        { status: status.status, queuePosition: status.queuePosition },
+        {
+          status: status.status,
+          queuePosition: status.queuePosition,
+          logs: status.logs ?? [],
+          checkedAtIso,
+        },
         { headers: { "cache-control": "no-store" } },
       );
     }
 
     const video = await getHappyWanResult(handle);
     return Response.json(
-      { status: "COMPLETED", queuePosition: 0, video },
+      { status: "COMPLETED", queuePosition: 0, logs: status.logs ?? [], checkedAtIso, video },
       { headers: { "cache-control": "no-store" } },
     );
   } catch (err) {

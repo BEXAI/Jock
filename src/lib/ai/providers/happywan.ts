@@ -200,6 +200,7 @@ export type HappyWanQueueStatus = "IN_QUEUE" | "IN_PROGRESS" | "COMPLETED";
 export interface HappyWanStatus {
   status: HappyWanQueueStatus;
   queuePosition: number | null;
+  logs?: string[];
 }
 
 export interface HappyWanVideo {
@@ -309,6 +310,14 @@ const SubmitResponseSchema = z.object({ request_id: z.string() });
 const StatusResponseSchema = z.object({
   status: z.enum(["IN_QUEUE", "IN_PROGRESS", "COMPLETED"]),
   queue_position: z.number().nullish(),
+  logs: z
+    .array(
+      z.union([
+        z.string(),
+        z.object({ message: z.string().nullish(), timestamp: z.string().nullish() }).passthrough(),
+      ]),
+    )
+    .nullish(),
 });
 const ResultResponseSchema = z.object({
   video: z.object({
@@ -320,7 +329,7 @@ const ResultResponseSchema = z.object({
     file_size: z.number().nullish(),
     duration: z.number().nullish(),
   }),
-  duration: z.number(),
+  duration: z.number().nullish(),
 });
 
 /**
@@ -349,12 +358,25 @@ export async function submitHappyWan(
   return handle;
 }
 
-export async function getHappyWanStatus(handle: HappyWanHandle, opts: ClientOptions = {}): Promise<HappyWanStatus> {
+export async function getHappyWanStatus(
+  handle: HappyWanHandle,
+  opts: ClientOptions & { logs?: boolean } = {},
+): Promise<HappyWanStatus> {
   const apiKey = resolveKey(opts.apiKey);
-  const body = await falFetch(requestUrl(handle, "/status"), { method: "GET" }, opts, apiKey);
+  const suffix = opts.logs ? "/status?logs=1" : "/status";
+  const body = await falFetch(requestUrl(handle, suffix), { method: "GET" }, opts, apiKey);
   const parsed = StatusResponseSchema.safeParse(body);
   if (!parsed.success) throw new HappyWanError("Unexpected status payload from fal.ai.");
-  return { status: parsed.data.status, queuePosition: parsed.data.queue_position ?? null };
+  const logs = (parsed.data.logs ?? [])
+    .map((entry) => (typeof entry === "string" ? entry : entry.message ?? ""))
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(-5);
+  return {
+    status: parsed.data.status,
+    queuePosition: parsed.data.queue_position ?? null,
+    ...(logs.length > 0 ? { logs } : {}),
+  };
 }
 
 /** Fetches the finished video. Call only after status is COMPLETED; a failed job throws here. */
@@ -369,7 +391,7 @@ export async function getHappyWanResult(handle: HappyWanHandle, opts: ClientOpti
   return {
     videoUrl: v.url,
     contentType: v.content_type ?? null,
-    durationSec: v.duration ?? parsed.data.duration,
+    durationSec: v.duration ?? parsed.data.duration ?? 0,
     width: v.width ?? null,
     height: v.height ?? null,
     fps: v.fps ?? null,

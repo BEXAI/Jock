@@ -1,8 +1,15 @@
 import "server-only";
 import { GoogleGenAI } from "@google/genai";
 import { extractGeminiError, recordModelFailure, recordModelSuccess, selectImageModels } from "./gemini-router";
+import { ensureHttpsAssetUrl, ensureInlineImageBase64 } from "./media-host";
 import { getServerApiKeys } from "./server-keys";
-import { invokeNanoBanana3Fal } from "./providers/nano-banana-3";
+import { invokeNanoBanana3Fal, NB3_FAL_EDIT_ENDPOINT, NB3_FAL_ENDPOINT } from "./providers/nano-banana-3";
+
+export interface ImageReferenceInput {
+  url: string;
+  mimeType: string;
+  filename?: string;
+}
 
 export interface GenerateImageOptions {
   prompt: string;
@@ -10,6 +17,8 @@ export interface GenerateImageOptions {
   imageSize?: "1K" | "2K" | "4K" | "8K";
   transparent?: boolean;
   apiKey?: string;
+  /** Attached or prior generated images to edit / restyle / condition on. */
+  referenceImages?: ImageReferenceInput[];
 }
 
 export interface GenerateImageResult {
@@ -48,14 +57,25 @@ export async function generateImageWithGemini(opts: GenerateImageOptions): Promi
   if (keys.falKey && !byoKey) {
     try {
       const aspect = opts.aspectRatio && FAL_ASPECTS.has(opts.aspectRatio) ? opts.aspectRatio : "auto";
+      const referenceImageUrls = opts.referenceImages?.length
+        ? await Promise.all(
+            opts.referenceImages.slice(0, 14).map((ref) =>
+              ensureHttpsAssetUrl(ref, { falApiKey: keys.falKey ?? undefined }),
+            ),
+          )
+        : undefined;
       const res = await invokeNanoBanana3Fal({
         prompt: opts.prompt,
         aspectRatio: aspect as "auto",
         imageSize: opts.imageSize ?? "2K",
         mode: opts.transparent ? "transparent" : "standard",
+        ...(referenceImageUrls?.length ? { referenceImageUrls } : {}),
       });
       const out = res.outputs[0];
-      if (out?.url) return { dataUrl: out.url, mimeType: out.mimeType, modelUsed: "fal:google/nano-banana-3" };
+      if (out?.url) {
+        const endpoint = referenceImageUrls?.length ? NB3_FAL_EDIT_ENDPOINT : NB3_FAL_ENDPOINT;
+        return { dataUrl: out.url, mimeType: out.mimeType, modelUsed: `fal:${endpoint}` };
+      }
       failures.push("fal: no image returned");
     } catch (err) {
       failures.push(`fal: ${(err as Error).message}`);
@@ -75,6 +95,18 @@ async function generateWithGoogle(opts: GenerateImageOptions, apiKey: string): P
   const sanitizedPrompt = opts.transparent
     ? opts.prompt.replace(/\b(white|solid|checkerboard)\s+background\b/gi, "").trim()
     : opts.prompt.trim();
+
+  const inlineRefs = opts.referenceImages?.length
+    ? await Promise.all(opts.referenceImages.slice(0, 14).map((ref) => ensureInlineImageBase64(ref)))
+    : [];
+
+  const contents =
+    inlineRefs.length > 0
+      ? [
+          ...inlineRefs.map((ref) => ({ inlineData: { mimeType: ref.mimeType, data: ref.base64 } })),
+          { text: sanitizedPrompt },
+        ]
+      : sanitizedPrompt;
 
   const models = selectImageModels();
   let lastMessage = "Failed to generate image with configured Gemini models.";
@@ -98,7 +130,7 @@ async function generateWithGoogle(opts: GenerateImageOptions, apiKey: string): P
       try {
         const res = await ai.models.generateContent({
           model,
-          contents: sanitizedPrompt,
+          contents,
           config: configs[i],
         });
 

@@ -17,6 +17,7 @@ import { FalError, falSubmit, falWait, type FalClientOptions } from "./fal-queue
 
 export const NB3_MODEL_ID = "gemini-nano-banana-3";
 export const NB3_FAL_ENDPOINT = "google/nano-banana-3";
+export const NB3_FAL_EDIT_ENDPOINT = "google/nano-banana-3/edit";
 
 export const NB3_ASPECT_RATIOS = [
   "auto",
@@ -48,6 +49,8 @@ const ReferenceImageSchema = z.object({
   data: z.string().min(1).max(30_000_000),
 });
 
+const httpsUrl = z.url({ protocol: /^https$/ });
+
 export const Nb3RequestSchema = z
   .object({
     prompt: z.string().trim().min(1).max(20_000),
@@ -57,6 +60,8 @@ export const Nb3RequestSchema = z
     thinkingLevel: z.enum(["medium", "high"]).optional(),
     previousInteractionId: z.string().regex(/^[A-Za-z0-9_\-/.]{1,200}$/).optional(),
     referenceImages: z.array(ReferenceImageSchema).max(14).optional(),
+    /** Public HTTPS image URLs for fal.ai's `google/nano-banana-3/edit` endpoint. */
+    referenceImageUrls: z.array(httpsUrl).max(14).optional(),
   })
   .superRefine((d, ctx) => {
     if (d.mode === "svg_layering" && d.previousInteractionId) {
@@ -110,6 +115,10 @@ export function toGoogleInteraction(req: Nb3Request): Record<string, unknown> {
   };
 }
 
+export function falNb3Endpoint(req: Pick<Nb3Request, "referenceImageUrls">): string {
+  return req.referenceImageUrls && req.referenceImageUrls.length > 0 ? NB3_FAL_EDIT_ENDPOINT : NB3_FAL_ENDPOINT;
+}
+
 export function toFalNb3Input(req: Nb3Request): Record<string, unknown> {
   if (!FAL_SUPPORTED_MODES.includes(req.mode)) {
     throw new FalError(`${req.mode} needs Google's Interactions API; fal only supports standard and transparent.`);
@@ -117,6 +126,7 @@ export function toFalNb3Input(req: Nb3Request): Record<string, unknown> {
   const transparent = req.mode === "transparent";
   return {
     prompt: transparent ? sanitizeTransparentPrompt(req.prompt) : req.prompt,
+    ...(req.referenceImageUrls && req.referenceImageUrls.length > 0 ? { image_urls: req.referenceImageUrls } : {}),
     resolution: req.imageSize,
     aspect_ratio: req.aspectRatio,
     num_images: 1,
@@ -189,7 +199,8 @@ export async function invokeNanoBanana3Fal(
   opts: FalClientOptions & { sleep?: (ms: number) => Promise<void>; timeoutMs?: number } = {},
 ): Promise<Nb3Result> {
   const req = Nb3RequestSchema.parse(input);
-  const handle = await falSubmit(NB3_FAL_ENDPOINT, toFalNb3Input(req), opts);
+  const endpoint = falNb3Endpoint(req);
+  const handle = await falSubmit(endpoint, toFalNb3Input(req), opts);
   const raw = await falWait(handle, { ...opts, intervalMs: 1_500, timeoutMs: opts.timeoutMs ?? 180_000 });
   const parsed = FalNb3ResultSchema.safeParse(raw);
   if (!parsed.success) throw new FalError("fal.ai Nano Banana 3 returned no image.");

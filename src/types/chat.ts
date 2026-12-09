@@ -22,6 +22,7 @@ export interface GeneratedAsset {
   slides: GeneratedSlide[];
   videoUrl?: string;
   durationSec?: number;
+  providerInteractionId?: string;
   createdAtIso: string;
 }
 
