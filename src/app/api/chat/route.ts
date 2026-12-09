@@ -9,7 +9,11 @@ import {
 } from "ai";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { buildTurnAssetRegistry } from "@/lib/ai/attachments-server";
+import {
+  buildTurnAssetRegistry,
+  prepareMessagesForGemini,
+  stripOrphanToolCalls,
+} from "@/lib/ai/attachments-server";
 import {
   createGeminiProvider,
   extractGeminiError,
@@ -74,7 +78,7 @@ function buildInstructions(composer: ComposerControlState, assetManifest: string
     "",
     "Tool usage rules:",
     "- Only call media generation tools when the user asks to generate, edit, animate, or iterate on a visual, post graphic, carousel, video, Reel, TikTok, or Short.",
-    "- When editing or iterating on an attached image (e.g. Image1), pass `referenceIds: [\"Image1\"]` to `generate_social_image` and describe the exact changes to make while preserving subject identity.",
+    "- CRITICAL when reference images are attached (e.g. Image1): inspect the attached image(s) closely (product labels, packaging, colors, person, branding) and ALWAYS pass `referenceIds: [\"Image1\"]` to `generate_social_image` or `generate_carousel_slides` so the exact subject/product from the attachment is preserved in the output.",
     "- When the user asks for a VIDEO, clip, Reel, TikTok video, or YouTube Short, ALWAYS call `generate_social_video` (powered by Alibaba HappyWan with native synchronized audio):",
     "  * Animating an attached image -> mode=\"image_to_video\" with firstFrameRefId=\"Image1\" (optionally lastFrameRefId=\"Image2\").",
     "  * Locking multiple attached reference images -> mode=\"reference_to_video\" with referenceImageIds=[\"Image1\", \"Image2\"].",
@@ -231,7 +235,8 @@ export async function POST(req: Request) {
   const spec = PLATFORM_SPECS[composer.platform];
   const messages = compactMessagesForRequest(parsed.data.messages as unknown as JockaiUIMessage[]);
   const registry = buildTurnAssetRegistry(messages);
-  const modelMessages = await convertToModelMessages(messages);
+  const geminiMessages = await prepareMessagesForGemini(messages, registry);
+  const modelMessages = stripOrphanToolCalls(await convertToModelMessages(geminiMessages));
   const instructions = buildInstructions(composer, registry.formatPromptManifest());
   const tier = composer.polish === "max_studio" ? "studio" : "fast";
 
@@ -262,49 +267,56 @@ export async function POST(req: Request) {
             hashtags: z.array(z.string()).optional().describe("Relevant hashtags"),
           }),
           execute: async ({ title, prompt, referenceIds, aspectRatio, kind, caption, hashtags }) => {
-            const ratio = aspectRatio && aspectRatio !== "auto" ? aspectRatio : resolved.aspect;
-            const explicitRefs = registry.resolveImages(referenceIds);
-            // If the user explicitly attached images on this turn, ground on them automatically even if referenceIds was omitted.
-            const chosenRefs = explicitRefs.length > 0 ? explicitRefs : registry.activeTurnImages;
-            const referenceImages: ImageReferenceInput[] | undefined = chosenRefs.length
-              ? chosenRefs.map((r) => ({ url: r.url, mimeType: r.mimeType, filename: r.filename }))
-              : undefined;
+            try {
+              const ratio = aspectRatio && aspectRatio !== "auto" ? aspectRatio : resolved.aspect;
+              const explicitRefs = registry.resolveImages(referenceIds);
+              // If the user explicitly attached images on this turn, ground on them automatically even if referenceIds was omitted.
+              const chosenRefs = explicitRefs.length > 0 ? explicitRefs : registry.activeTurnImages;
+              const referenceImages: ImageReferenceInput[] | undefined = chosenRefs.length
+                ? chosenRefs.map((r) => ({ url: r.url, mimeType: r.mimeType, filename: r.filename }))
+                : undefined;
 
-            const img = await generateImageWithGemini({
-              prompt: prompt.slice(0, 4000),
-              aspectRatio: ratio,
-              imageSize: composer.imageResolution,
-              transparent: composer.model === "nb3_cutout",
-              apiKey,
-              referenceImages,
-            });
-            const assetId = `ast_${randomUUID().slice(0, 8)}`;
-            writer.write({
-              type: "data-generated-asset",
-              data: {
-                assetId,
-                kind: kind ?? "image",
-                title: title.slice(0, 120),
-                platform: spec.label,
+              const img = await generateImageWithGemini({
+                prompt: prompt.slice(0, 4000),
                 aspectRatio: ratio,
+                imageSize: composer.imageResolution,
+                transparent: composer.model === "nb3_cutout",
+                apiKey,
+                referenceImages,
+              });
+              const assetId = `ast_${randomUUID().slice(0, 8)}`;
+              writer.write({
+                type: "data-generated-asset",
+                data: {
+                  assetId,
+                  kind: kind ?? "image",
+                  title: title.slice(0, 120),
+                  platform: spec.label,
+                  aspectRatio: ratio,
+                  modelUsed: img.modelUsed,
+                  caption: caption?.slice(0, 2200),
+                  hashtags: hashtags?.slice(0, 30),
+                  slides: [{ index: 1, title: title.slice(0, 120), imageUrl: img.dataUrl, mimeType: img.mimeType }],
+                  createdAtIso: new Date().toISOString(),
+                },
+              });
+              return {
+                ok: true,
+                assetId,
                 modelUsed: img.modelUsed,
-                caption: caption?.slice(0, 2200),
-                hashtags: hashtags?.slice(0, 30),
-                slides: [{ index: 1, title: title.slice(0, 120), imageUrl: img.dataUrl, mimeType: img.mimeType }],
-                createdAtIso: new Date().toISOString(),
-              },
-            });
-            return {
-              ok: true,
-              assetId,
-              modelUsed: img.modelUsed,
-              aspectRatio: ratio,
-              usedReferences: chosenRefs.map((r) => r.refId),
-              note:
-                chosenRefs.length > 0
-                  ? `Edited image using ${chosenRefs.map((r) => r.refId).join(", ")} and sent to Studio Canvas.`
-                  : "Asset rendered and sent to Studio Canvas.",
-            };
+                aspectRatio: ratio,
+                usedReferences: chosenRefs.map((r) => r.refId),
+                note:
+                  chosenRefs.length > 0
+                    ? `Edited image using ${chosenRefs.map((r) => r.refId).join(", ")} and sent to Studio Canvas.`
+                    : "Asset rendered and sent to Studio Canvas.",
+              };
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : "Image generation failed.",
+              };
+            }
           },
         }),
 
@@ -329,49 +341,56 @@ export async function POST(req: Request) {
               .describe("Slides to render (between 2 and 6 slides for fast interactive generation)"),
           }),
           execute: async ({ title, caption, hashtags, referenceIds, slides }) => {
-            const clampedSlides = slides.slice(0, 6);
-            if (clampedSlides.length === 0) {
-              return { ok: false, error: "At least one slide is required." };
-            }
-            const explicitRefs = registry.resolveImages(referenceIds);
-            const chosenRefs = explicitRefs.length > 0 ? explicitRefs : registry.activeTurnImages;
-            const referenceImages: ImageReferenceInput[] | undefined = chosenRefs.length
-              ? chosenRefs.map((r) => ({ url: r.url, mimeType: r.mimeType, filename: r.filename }))
-              : undefined;
+            try {
+              const clampedSlides = slides.slice(0, 6);
+              if (clampedSlides.length === 0) {
+                return { ok: false, error: "At least one slide is required." };
+              }
+              const explicitRefs = registry.resolveImages(referenceIds);
+              const chosenRefs = explicitRefs.length > 0 ? explicitRefs : registry.activeTurnImages;
+              const referenceImages: ImageReferenceInput[] | undefined = chosenRefs.length
+                ? chosenRefs.map((r) => ({ url: r.url, mimeType: r.mimeType, filename: r.filename }))
+                : undefined;
 
-            const ratio = resolved.aspect;
-            const { slides: rendered, modelUsed } = await generateSlidesInBatches(clampedSlides, {
-              aspectRatio: ratio,
-              imageSize: composer.imageResolution === "8K" ? "2K" : composer.imageResolution,
-              transparent: false,
-              apiKey,
-              referenceImages,
-            });
-            const assetId = `car_${randomUUID().slice(0, 8)}`;
-            writer.write({
-              type: "data-generated-asset",
-              data: {
-                assetId,
-                kind: "carousel",
-                title: title.slice(0, 120),
-                platform: spec.label,
+              const ratio = resolved.aspect;
+              const { slides: rendered, modelUsed } = await generateSlidesInBatches(clampedSlides, {
                 aspectRatio: ratio,
+                imageSize: composer.imageResolution === "8K" ? "2K" : composer.imageResolution,
+                transparent: false,
+                apiKey,
+                referenceImages,
+              });
+              const assetId = `car_${randomUUID().slice(0, 8)}`;
+              writer.write({
+                type: "data-generated-asset",
+                data: {
+                  assetId,
+                  kind: "carousel",
+                  title: title.slice(0, 120),
+                  platform: spec.label,
+                  aspectRatio: ratio,
+                  modelUsed,
+                  caption: caption?.slice(0, 2200),
+                  hashtags: hashtags?.slice(0, 30),
+                  slides: rendered,
+                  createdAtIso: new Date().toISOString(),
+                },
+              });
+              return {
+                ok: true,
+                assetId,
+                slideCount: rendered.length,
                 modelUsed,
-                caption: caption?.slice(0, 2200),
-                hashtags: hashtags?.slice(0, 30),
-                slides: rendered,
-                createdAtIso: new Date().toISOString(),
-              },
-            });
-            return {
-              ok: true,
-              assetId,
-              slideCount: rendered.length,
-              modelUsed,
-              aspectRatio: ratio,
-              usedReferences: chosenRefs.map((r) => r.refId),
-              note: "Carousel deck rendered and sent to Studio Canvas.",
-            };
+                aspectRatio: ratio,
+                usedReferences: chosenRefs.map((r) => r.refId),
+                note: "Carousel deck rendered and sent to Studio Canvas.",
+              };
+            } catch (err) {
+              return {
+                ok: false,
+                error: err instanceof Error ? err.message : "Carousel generation failed.",
+              };
+            }
           },
         }),
 

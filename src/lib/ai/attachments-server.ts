@@ -1,5 +1,6 @@
 import "server-only";
-import { isAllowedMediaHttpsUrl, parseDataUrl } from "@/lib/ai/media-host";
+import type { ModelMessage } from "ai";
+import { ensureInlineImageBase64, isAllowedMediaHttpsUrl, parseDataUrl } from "@/lib/ai/media-host";
 import { STRIPPED_IMAGE_URL } from "@/lib/chat/payload";
 import type { JockaiUIMessage } from "@/types/chat";
 
@@ -192,4 +193,121 @@ export function buildTurnAssetRegistry(messages: JockaiUIMessage[]): TurnAssetRe
       return lines.join("\n");
     },
   };
+}
+
+/**
+ * Prepares UI messages for Gemini via `convertToModelMessages`:
+ * - Converts allowed HTTPS image `file` parts on the active user turn into inline `data:` URLs so
+ *   `@ai-sdk/google` sends `inlineData` (Gemini rejects external non-Google-Files `fileData.fileUri`!).
+ * - Replaces external HTTPS video `file` parts (or older-turn HTTPS files) with lightweight text
+ *   annotations while preserving the actual URLs inside `TurnAssetRegistry` for HappyWan tools.
+ */
+export async function prepareMessagesForGemini(
+  messages: JockaiUIMessage[],
+  registry: TurnAssetRegistry,
+  opts: { fetchImpl?: typeof fetch; skipExifNormalize?: boolean } = {},
+): Promise<JockaiUIMessage[]> {
+  const latestUserIdx = (() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "user") return i;
+    }
+    return -1;
+  })();
+
+  const refByUrl = new Map<string, string>();
+  for (const asset of [...registry.images, ...registry.videos]) {
+    refByUrl.set(asset.url, asset.refId);
+  }
+
+  return Promise.all(
+    messages.map(async (msg, idx) => {
+      const isLatestUser = idx === latestUserIdx;
+      const hasFilePart = msg.parts.some((p) => p.type === "file");
+      if (!hasFilePart) return msg;
+
+      const nextParts = await Promise.all(
+        msg.parts.map(async (part) => {
+          if (part.type !== "file") return part;
+          const refLabel = refByUrl.get(part.url);
+
+          // Older turns: never re-send external file URIs to Gemini (avoids 400 Unsupported fileUri).
+          if (!isLatestUser) {
+            return {
+              type: "text" as const,
+              text: `[Attached ${refLabel ?? part.mediaType}: ${part.filename ?? "asset"}]`,
+            };
+          }
+
+          // Active user turn, inline data: URL -> @ai-sdk/google encodes directly as inlineData.
+          if (part.url.startsWith("data:")) {
+            return part;
+          }
+
+          // Active user turn, allowed HTTPS image (e.g. Iterate on a fal.ai / R2 image) -> hydrate to inlineData.
+          if (part.url.startsWith("https://") && part.mediaType.startsWith("image/") && isAllowedMediaHttpsUrl(part.url)) {
+            try {
+              const inline = await ensureInlineImageBase64(
+                { url: part.url, mimeType: part.mediaType },
+                { fetchImpl: opts.fetchImpl, skipExifNormalize: opts.skipExifNormalize },
+              );
+              return {
+                ...part,
+                mediaType: inline.mimeType,
+                url: `data:${inline.mimeType};base64,${inline.base64}`,
+              };
+            } catch {
+              return {
+                type: "text" as const,
+                text: `[Attached ${refLabel ?? "Image"}: ${part.filename ?? "image"} — pass refId "${refLabel ?? "Image1"}" to edit tool]`,
+              };
+            }
+          }
+
+          // Active user turn, external HTTPS video (e.g. Iterate on HappyWan MP4) or untrusted URL:
+          // Gemini rejects external fileUri, so annotate cleanly while HappyWan reads the real URL via TurnAssetRegistry.
+          return {
+            type: "text" as const,
+            text: `[Attached ${refLabel ?? "Video"}: ${part.filename ?? "video"} (${part.mediaType}) — pass refId "${refLabel ?? "Video1"}" to generate_social_video]`,
+          };
+        }),
+      );
+
+      return { ...msg, parts: nextParts };
+    }),
+  );
+}
+
+/**
+ * Strips any orphaned `tool-call` blocks whose `toolCallId` lacks a matching `tool-result`
+ * in the subsequent tool message, guaranteeing `streamText()` can never throw
+ * `AI_MissingToolResultsError` ("Tool result is missing for tool call ...").
+ */
+export function stripOrphanToolCalls(messages: ModelMessage[]): ModelMessage[] {
+  const answeredIds = new Set<string>();
+  for (const msg of messages) {
+    if (msg.role === "tool" && Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        if (part && typeof part === "object" && "toolCallId" in part && typeof part.toolCallId === "string") {
+          answeredIds.add(part.toolCallId);
+        }
+      }
+    }
+  }
+
+  const out: ModelMessage[] = [];
+  for (const msg of messages) {
+    if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      const filtered = msg.content.filter((part) => {
+        if (part && typeof part === "object" && part.type === "tool-call" && "toolCallId" in part) {
+          return typeof part.toolCallId === "string" && answeredIds.has(part.toolCallId);
+        }
+        return true;
+      });
+      if (filtered.length === 0) continue;
+      out.push({ ...msg, content: filtered });
+    } else {
+      out.push(msg);
+    }
+  }
+  return out;
 }

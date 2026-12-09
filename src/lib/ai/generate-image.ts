@@ -59,9 +59,15 @@ export async function generateImageWithGemini(opts: GenerateImageOptions): Promi
       const aspect = opts.aspectRatio && FAL_ASPECTS.has(opts.aspectRatio) ? opts.aspectRatio : "auto";
       const referenceImageUrls = opts.referenceImages?.length
         ? await Promise.all(
-            opts.referenceImages.slice(0, 14).map((ref) =>
-              ensureHttpsAssetUrl(ref, { falApiKey: keys.falKey ?? undefined }),
-            ),
+            opts.referenceImages.slice(0, 14).map(async (ref) => {
+              try {
+                return await ensureHttpsAssetUrl(ref, { falApiKey: keys.falKey ?? undefined });
+              } catch {
+                // fal's google/nano-banana-3/edit natively accepts base64 image data URIs in image_urls.
+                const inline = await ensureInlineImageBase64(ref);
+                return `data:${inline.mimeType};base64,${inline.base64}`;
+              }
+            }),
           )
         : undefined;
       const res = await invokeNanoBanana3Fal({

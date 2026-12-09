@@ -70,6 +70,17 @@ describe("Nano Banana 3 multimodal edit routing", () => {
     expect(res.outputs[0]?.url).toBe("https://v3.fal.media/files/edited.jpg");
   });
 
+  it("accepts base64 image data URIs directly in referenceImageUrls for fal.ai edit fallback", () => {
+    const req = Nb3RequestSchema.parse({
+      prompt: "Female influencer holding this product jar in natural daylight",
+      referenceImageUrls: ["data:image/jpeg;base64,/9j/4AAQ"],
+    });
+    expect(falNb3Endpoint(req)).toBe(NB3_FAL_EDIT_ENDPOINT);
+    expect(toFalNb3Input(req)).toMatchObject({
+      image_urls: ["data:image/jpeg;base64,/9j/4AAQ"],
+    });
+  });
+
   it("includes referenceImages and previousInteractionId in Google Interactions payloads", () => {
     const req = Nb3RequestSchema.parse({
       prompt: "Swap jacket color to navy",

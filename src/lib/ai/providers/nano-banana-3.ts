@@ -49,7 +49,10 @@ const ReferenceImageSchema = z.object({
   data: z.string().min(1).max(30_000_000),
 });
 
-const httpsUrl = z.url({ protocol: /^https$/ });
+const httpsOrImageDataUrl = z.union([
+  z.url({ protocol: /^https$/ }),
+  z.string().regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i, "Must be an https URL or base64 image data URI."),
+]);
 
 export const Nb3RequestSchema = z
   .object({
@@ -60,8 +63,8 @@ export const Nb3RequestSchema = z
     thinkingLevel: z.enum(["medium", "high"]).optional(),
     previousInteractionId: z.string().regex(/^[A-Za-z0-9_\-/.]{1,200}$/).optional(),
     referenceImages: z.array(ReferenceImageSchema).max(14).optional(),
-    /** Public HTTPS image URLs for fal.ai's `google/nano-banana-3/edit` endpoint. */
-    referenceImageUrls: z.array(httpsUrl).max(14).optional(),
+    /** Public HTTPS image URLs or base64 image data URIs for fal.ai's `google/nano-banana-3/edit` endpoint. */
+    referenceImageUrls: z.array(httpsOrImageDataUrl).max(14).optional(),
   })
   .superRefine((d, ctx) => {
     if (d.mode === "svg_layering" && d.previousInteractionId) {

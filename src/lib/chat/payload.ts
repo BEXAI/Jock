@@ -7,21 +7,26 @@ export const MAX_CHAT_BODY_BYTES = 8_000_000;
 export const MAX_CHAT_MESSAGES = 80;
 export const STRIPPED_IMAGE_URL = "about:blank#stripped";
 
+function isDanglingToolPart(part: { type: string; state?: unknown }): boolean {
+  if (!part.type.startsWith("tool-") && part.type !== "dynamic-tool") return false;
+  return part.state !== "output-available" && part.state !== "output-error";
+}
+
 export function compactMessagesForRequest(messages: JockaiUIMessage[]): JockaiUIMessage[] {
   const sliced = messages.slice(-MAX_CHAT_MESSAGES);
   const lastIdx = sliced.length - 1;
 
-  return sliced.map((message, idx) => {
+  const compacted: JockaiUIMessage[] = [];
+
+  for (let idx = 0; idx < sliced.length; idx++) {
+    const message = sliced[idx];
     const isLatestTurn = idx === lastIdx;
-    const hasAsset = message.parts.some((part) => part.type === "data-generated-asset");
-    const hasOldInlineFile =
-      !isLatestTurn && message.parts.some((part) => part.type === "file" && part.url.startsWith("data:"));
 
-    if (!hasAsset && !hasOldInlineFile) return message;
-
-    return {
-      ...message,
-      parts: message.parts.map((part) => {
+    const nextParts = message.parts
+      // Drop incomplete/aborted tool calls from prior turns so AI SDK never throws
+      // MissingToolResultsError ("Tool result is missing for tool call ...").
+      .filter((part) => !isDanglingToolPart(part as { type: string; state?: unknown }))
+      .map((part) => {
         if (part.type === "data-generated-asset") {
           return {
             ...part,
@@ -42,7 +47,13 @@ export function compactMessagesForRequest(messages: JockaiUIMessage[]): JockaiUI
           };
         }
         return part;
-      }),
-    };
-  });
+      });
+
+    // Skip assistant messages that became completely empty after stripping an aborted tool call.
+    if (nextParts.length === 0 && message.role === "assistant") continue;
+
+    compacted.push({ ...message, parts: nextParts });
+  }
+
+  return compacted;
 }
