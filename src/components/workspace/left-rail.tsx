@@ -1,5 +1,6 @@
 "use client";
 // Collapsible left rail: 260 px expanded / 64 px collapsed (spec §4).
+import Link from "next/link";
 import { CalendarDays, Coins, Images, KeyRound, Link2, MessageSquare, MessageSquarePlus, Palette, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import type { ReactNode } from "react";
 import { meterLevel } from "@/lib/composer/meter";
@@ -99,9 +100,25 @@ export function LeftRail({
       {collapsed && <div className="flex-1" />}
 
       <div className="space-y-0.5 px-3 pb-2">
-        {NAV.map((item) => (
-          <RailButton key={item.label} collapsed={collapsed} icon={item.icon} label={item.label} soon />
-        ))}
+        {NAV.map((item) =>
+          item.label === "Monthly Schedule" ? (
+            <Link
+              key={item.label}
+              href="/calendar"
+              title={collapsed ? item.label : undefined}
+              aria-label={collapsed ? item.label : undefined}
+              className={cn(
+                "flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-sm text-muted hover:bg-surface-2 hover:text-foreground [&>svg]:size-4.5 [&>svg]:shrink-0",
+                collapsed && "justify-center px-0",
+              )}
+            >
+              {item.icon}
+              {!collapsed && <span className="flex-1 truncate text-left">{item.label}</span>}
+            </Link>
+          ) : (
+            <RailButton key={item.label} collapsed={collapsed} icon={item.icon} label={item.label} soon />
+          ),
+        )}
       </div>
 
       <CreditMeter collapsed={collapsed} signedIn={signedIn} directApiMode={directApiMode} balance={balance} />

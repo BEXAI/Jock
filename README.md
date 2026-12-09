@@ -64,9 +64,7 @@ Versions are the ones currently installed (`package-lock.json`).
 - **Cloudflare R2** (`src/lib/storage/r2.ts`): tenant-scoped keys, `putMedia`, presigned upload/download, `mirrorToR2` for expiring provider URLs. Off until the `R2_*` variables are set.
 - **Auth route** (`/api/auth/*`): Better Auth loads per request; 503 until `DATABASE_URL` and `BETTER_AUTH_SECRET` are set.
 
-**Not built yet:**
-- The chat landing page. `npm run dev` still serves the create-next-app placeholder.
-- Media provider adapters, Trigger.dev tasks, the carousel engine, the calendar, social publishers, Stripe and moderation.
+**Waiting on configuration, not code:** a database (`DATABASE_URL`, `BETTER_AUTH_SECRET`) for sign-in, threads, the calendar and credits; `TRIGGER_SECRET_KEY` + `TRIGGER_PROJECT_REF` for the durable loops; R2 for media storage; Stripe, social app and OpenAI keys for billing, publishing and moderation. Every feature answers 503 or stays hidden until its keys exist.
 
 <!-- STATUS:TESTS -->
 
@@ -181,7 +179,7 @@ The `REFUND` and `EXPIRE` entry types exist in the schema but have no functions 
 | 3. Media adapters | Image and video provider adapters with request validation, fal.ai webhook route | Done: Nano Banana 3 (`src/lib/ai/providers/nano-banana-3.ts`, Google Interactions API + fal), HappyWan (`happywan.ts`, fal queue), shared fal queue client, `/api/webhooks/fal` (Ed25519-verified, completes Trigger.dev waitpoints). Image generation falls back from Google to fal. |
 | 4. Durable wrappers | Trigger.dev generate/critique/refine loops, realtime progress, FFmpeg/Sharp transcoding | Done in code: `trigger.config.ts`, `trigger/` (`image-perfection-loop`, `video-perfection-loop`, `media-transcode`), loop logic and policy in `src/lib/wrapper/`, Gemini 4 critic + rubric, FFmpeg/sharp helpers in `src/lib/media/transcode.ts`, live job card (`src/components/chat/job-progress.tsx`), credit-reserving dispatch. Runs once `TRIGGER_SECRET_KEY` + `TRIGGER_PROJECT_REF` are set and the tasks are deployed. |
 | 5. Carousel factory | Programmatic (Satori + Sharp) and layered-SVG carousel tracks, Carousel Studio editor | Done: blueprint + IG split/safe zones (`src/lib/carousel/blueprint.ts`), Track A Satori + sharp compositor to 1080x1350 sRGB JPEG (`compose.ts`, `/api/carousel/render`), Track B layered-SVG sanitize/edit/rasterize (`svg-layers.ts`), export-kit ZIP (`zip.ts`), Carousel Studio in the Studio Canvas (drag reorder, inline copy edits, 11-20 slide split notice, export kit). |
-| 6. Calendar and publishing | Calendar views, Postgres sweeper, token refresher, social publishers, Stripe, moderation, credit ledger | Ledger implemented and tested. Everything else not started. |
+| 6. Calendar and publishing | Calendar views, Postgres sweeper, token refresher, social publishers, Stripe, moderation, credit ledger | Done in code: `/calendar` (Month, Week, Queue, IG grid; drag to reschedule with optimistic locking), `src/lib/schedule/posts.ts` + `/api/schedule`, `trigger/schedule-sweeper.ts` (SKIP LOCKED claims, `pub:{id}:v{version}`), `trigger/publish-post.ts`, `trigger/token-refresher.ts`, native adapters for Instagram, TikTok, YouTube, LinkedIn and X (`src/lib/social`), Stripe checkout + verified idempotent credit grants (`/api/billing/checkout`, `/api/webhooks/stripe`), `omni-moderation-latest` preflight plus a real-person photo rule (`src/lib/moderation.ts`). Each turns on when its keys are set. |
 
 ## Scripts
 
