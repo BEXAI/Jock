@@ -7,7 +7,7 @@ vi.mock("@/lib/auth", () => ({ auth: { api: { getSession } } }));
 import { chatRateLimiter, POST } from "@/app/api/chat/route";
 import { requiresAuth } from "@/lib/auth-mode";
 import { compactMessagesForRequest, MAX_CHAT_BODY_BYTES, MAX_CHAT_MESSAGES, STRIPPED_IMAGE_URL } from "@/lib/chat/payload";
-import { createRateLimiter } from "@/lib/http/rate-limit";
+import { clientIp, createRateLimiter } from "@/lib/http/rate-limit";
 import { DEFAULT_COMPOSER_STATE } from "@/lib/composer/schema";
 import type { JockaiUIMessage } from "@/types/chat";
 
@@ -149,5 +149,25 @@ describe("createRateLimiter", () => {
     const rl = createRateLimiter({ limit: 1, windowMs: 60_000, maxKeys: 3 });
     for (const k of ["a", "b", "c", "d"]) rl.check(k, 0);
     expect(rl.check("a", 1).ok).toBe(true); // "a" was evicted, so it starts a fresh window
+  });
+});
+
+describe("clientIp", () => {
+  const ip = (headers: Record<string, string>) => clientIp(new Request("http://localhost/", { headers }));
+
+  it("uses Cloudflare's address and ignores a spoofed x-forwarded-for", () => {
+    expect(ip({ "cf-connecting-ip": "198.51.100.9", "x-forwarded-for": "203.0.113.1, 198.51.100.9" })).toBe("198.51.100.9");
+  });
+
+  it("without Cloudflare, uses the entry the nearest proxy appended, not the client's", () => {
+    expect(ip({ "x-forwarded-for": "203.0.113.1, 198.51.100.9" })).toBe("198.51.100.9");
+    expect(ip({})).toBe("unknown");
+  });
+
+  it("keeps limiting a client that rotates x-forwarded-for", async () => {
+    const send = (i: number) =>
+      POST(chatRequest("{bad", { "cf-connecting-ip": "198.51.100.9", "x-forwarded-for": `203.0.113.${i}` }));
+    for (let i = 0; i < 12; i++) expect((await send(i)).status).toBe(400);
+    expect((await send(12)).status).toBe(429);
   });
 });

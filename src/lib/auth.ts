@@ -42,7 +42,9 @@ export const auth = betterAuth({
   advanced: {
     useSecureCookies: process.env.NODE_ENV === "production",
     defaultCookieAttributes: { httpOnly: true, sameSite: "lax" },
-    ipAddress: { ipAddressHeaders: ["x-forwarded-for"] },
+    // Cloudflare (in front of Render) sets cf-connecting-ip; clients can forge x-forwarded-for, which
+    // would let them dodge the sign-in rate limit. The fallback only matters without Cloudflare.
+    ipAddress: { ipAddressHeaders: ["cf-connecting-ip", "x-forwarded-for"] },
   },
   rateLimit: { enabled: true, storage: "database" },
   plugins: [organization(), nextCookies()],

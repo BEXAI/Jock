@@ -36,8 +36,17 @@ export function createRateLimiter(opts: { limit: number; windowMs: number; maxKe
   };
 }
 
-/** Client IP behind Render's proxy: the first x-forwarded-for entry. */
+/**
+ * Client IP for rate limiting. Render serves every request through Cloudflare, which sets
+ * cf-connecting-ip itself. The first x-forwarded-for entry is whatever the client sent, so it must
+ * not be used: rotating it would bypass the limit. Without Cloudflare, take the last entry, which
+ * the nearest proxy appended.
+ */
 export function clientIp(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  return forwarded?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "unknown";
+  return (
+    req.headers.get("cf-connecting-ip")?.trim() ||
+    req.headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() ||
+    req.headers.get("x-real-ip")?.trim() ||
+    "unknown"
+  );
 }
